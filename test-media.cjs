@@ -39,8 +39,8 @@ const context = vm.createContext({
 });
 const source = fs.readFileSync(__dirname + '/x-twitter-mp4-downloader.user.js', 'utf8');
 vm.runInContext(source.replace('  scan(document);',
-  '  globalThis.api = { collectMedia, buildFilename, downloadAllMedia, addButtons }; return;'), context);
-const { collectMedia, buildFilename, downloadAllMedia, addButtons } = context.api;
+  '  globalThis.api = { collectMedia, buildFilename, downloadAllMedia, addButtons, scan }; return;'), context);
+const { collectMedia, buildFilename, downloadAllMedia, addButtons, scan } = context.api;
 
 (async () => {
   const media = collectMedia(tweet);
@@ -73,6 +73,18 @@ const { collectMedia, buildFilename, downloadAllMedia, addButtons } = context.ap
   const link = { href: 'https://x.com/user/status/123', closest: () => article, querySelector: () => ({}) };
   article.querySelectorAll = () => [link];
   addButtons(article);
+  const newGroup = element();
+  const newArticle = { querySelector: () => newGroup };
+  const plainLink = { href: 'https://x.com/user/status/123', closest: () => newArticle, querySelector: () => null };
+  const analytics = { ...plainLink, href: plainLink.href + '/analytics' };
+  newArticle.querySelectorAll = () => [analytics, plainLink];
+  const unrelatedGroup = element();
+  const unrelatedArticle = { querySelector: () => unrelatedGroup, querySelectorAll: () => [] };
+  const root = { querySelectorAll: selector => selector === 'article' ? [newArticle, unrelatedArticle] : [] };
+  scan(root);
+  scan(root);
+  assert.equal(newGroup.children.length, 2);
+  assert.equal(unrelatedGroup.children.length, 0);
   const copy = group.children[0].children[0];
   const click = { preventDefault() {}, stopPropagation() {} };
   await copy.events.click(click);

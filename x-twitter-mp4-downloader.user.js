@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         X/Twitter MP4 direct links + download
 // @namespace    local.codex
-// @version      1.7.1
+// @version      1.7.2
 // @updateURL    https://raw.githubusercontent.com/yangyangha1/x-twitter-mp4-downloader/main/x-twitter-mp4-downloader.user.js
 // @downloadURL  https://raw.githubusercontent.com/yangyangha1/x-twitter-mp4-downloader/main/x-twitter-mp4-downloader.user.js
 // @description  Copy all media links or download all videos and images from X/Twitter posts.
@@ -18,12 +18,12 @@
 (() => {
   'use strict';
 
-  const postSelector = 'article[data-testid="tweet"]';
+  const postSelector = 'article';
   const mp4Cache = new Map();
 
   const style = document.createElement('style');
   style.textContent = `
-    article[data-testid="tweet"] [role="group"][data-x-mp4-group="1"] {
+    [role="group"][data-x-mp4-group="1"] {
       display: flex !important;
       align-items: center !important;
       justify-content: space-between !important;
@@ -33,7 +33,7 @@
       box-sizing: border-box !important;
     }
 
-    article[data-testid="tweet"] [role="group"][data-x-mp4-group="1"] > * {
+    [role="group"][data-x-mp4-group="1"] > * {
       flex: 0 0 auto !important;
       margin-left: 0 !important;
       margin-right: 0 !important;
@@ -93,7 +93,8 @@
   function getPostReference(article) {
     const links = [...article.querySelectorAll('a[href*="/status/"]')]
       .filter(link => link.closest(postSelector) === article);
-    const permalink = links.find(link => link.querySelector('time')) || links[0];
+    const permalink = links.find(link => link.querySelector('time')) ||
+      links.find(link => /\/status\/\d+\/?$/.test(new URL(link.href, location.origin).pathname));
     if (!permalink) return null;
 
     const path = new URL(permalink.href, location.origin).pathname;
@@ -337,7 +338,7 @@
 
   function addButtons(article) {
     const group = article.querySelector('[role="group"]');
-    if (!group || group.dataset.xMp4Installed === '1') return;
+    if (!group || group.dataset.xMp4Installed === '1' || !getPostReference(article)) return;
 
     group.dataset.xMp4Installed = '1';
     group.dataset.xMp4Group = '1';
