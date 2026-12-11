@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         X/Twitter MP4 direct links + download
 // @namespace    local.codex
-// @version      1.7.3
+// @version      1.7.4
 // @updateURL    https://raw.githubusercontent.com/yangyangha1/x-twitter-mp4-downloader/main/x-twitter-mp4-downloader.user.js
 // @downloadURL  https://raw.githubusercontent.com/yangyangha1/x-twitter-mp4-downloader/main/x-twitter-mp4-downloader.user.js
 // @description  Copy all media links or download all videos and images from X/Twitter posts.
@@ -9,6 +9,7 @@
 // @match        https://twitter.com/*
 // @grant        GM_xmlhttpRequest
 // @grant        GM_setClipboard
+// @grant        GM_download
 // @connect      api.fxtwitter.com
 // @connect      video.twimg.com
 // @connect      pbs.twimg.com
@@ -277,6 +278,28 @@
   }
 
   function downloadMedia(url, filename) {
+    if (typeof GM_download !== 'function') return downloadMediaAsBlob(url, filename);
+
+    return new Promise((resolve, reject) => {
+      GM_download({
+        url,
+        name: filename,
+        saveAs: false,
+        conflictAction: 'uniquify',
+        onload: resolve,
+        onerror({ error, details } = {}) {
+          if (['not_enabled', 'not_whitelisted', 'not_permitted', 'not_supported'].includes(error)) {
+            downloadMediaAsBlob(url, filename).then(resolve, reject);
+            return;
+          }
+          reject(new Error(typeof details === 'string' && details ? details : error || '媒体下载失败'));
+        },
+        ontimeout: () => reject(new Error('媒体下载超时'))
+      });
+    });
+  }
+
+  function downloadMediaAsBlob(url, filename) {
     return new Promise((resolve, reject) => {
       GM_xmlhttpRequest({
         method: 'GET',
@@ -406,6 +429,7 @@
       event.stopPropagation();
       downloadButton.disabled = true;
       downloadButton.style.opacity = '0.45';
+      downloadButton.title = '正在获取媒体链接…';
 
       try {
         const result = await resolveMedia(article);
@@ -413,7 +437,7 @@
           downloadButton.title = '正在下载 ' + current + '/' + total + '：' + filename;
         });
         downloadButton.style.color = '#00ba7c';
-        downloadButton.title = '已提交全部 ' + result.media.length + ' 项到浏览器下载';
+        downloadButton.title = '全部 ' + result.media.length + ' 项已下载或交给浏览器保存';
         setTimeout(() => {
           if (!downloadButton.isConnected) return;
           downloadButton.style.color = '';

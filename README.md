@@ -1,12 +1,13 @@
 # X/Twitter MP4 Downloader
 
-Tampermonkey userscript for X/Twitter posts with videos or images. It adds a copy-link button and a download button to each post's action bar. Current version: **1.7.3**.
+Tampermonkey userscript for X/Twitter posts with videos or images. It adds a copy-link button and a download button to each post's action bar. Current version: **1.7.4**.
 
 ## Features
 
 - Resolves the post's MP4 through the FxTwitter API and selects the highest available resolution (then bitrate).
 - Copies **all video and image links**, one link per line (CRLF). The button keeps showing `已复制` after success and remains available for another click.
 - Downloads **all videos and images** in a post. Videos use the highest available MP4 quality; images request their original size.
+- Hands the media URL directly to Tampermonkey's download API when available. Tampermonkey may prompt for download permission. If the API is unavailable or blocked by its settings, the script falls back to buffering the file before saving.
 - Multiple files receive numbered suffixes (`-1`, `-2`, etc.). If a download fails, the script continues with the remaining files and reports the failures in the button tooltip.
 - Supports `x.com` and `twitter.com` and watches for posts loaded dynamically while scrolling.
 - Spreads action-bar controls across the available width.

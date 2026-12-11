@@ -25,6 +25,8 @@ const tweet = { text: '正文', author: { name: '用户', screen_name: 'user' },
   { type: 'photo', url: 'https://pbs.twimg.com/media/b?format=png&name=small' }
 ] } };
 let clipboard;
+let downloadError;
+const nativeDownloads = [];
 const context = vm.createContext({
   URL: class extends URL {
     static createObjectURL() { return 'blob:mock'; }
@@ -33,14 +35,22 @@ const context = vm.createContext({
   document: { createElement: element, createElementNS: element, head: element(), body: element() },
   location: { origin: 'https://x.com' },
   GM_setClipboard(value) { clipboard = value; },
+  GM_download(request) {
+    nativeDownloads.push(request);
+    if (downloadError) request.onerror({ error: downloadError });
+    else {
+      saved.push(request.name);
+      request.onload();
+    }
+  },
   GM_xmlhttpRequest(request) {
     request.onload({ status: 200, responseText: JSON.stringify({ tweet }), response: { size: 1 } });
   }
 });
 const source = fs.readFileSync(__dirname + '/x-twitter-mp4-downloader.user.js', 'utf8');
 vm.runInContext(source.replace('  scan(document);',
-  '  globalThis.api = { collectMedia, buildFilename, downloadAllMedia, addButtons, scan }; return;'), context);
-const { collectMedia, buildFilename, downloadAllMedia, addButtons, scan } = context.api;
+  '  globalThis.api = { collectMedia, buildFilename, downloadMedia, downloadAllMedia, addButtons, scan }; return;'), context);
+const { collectMedia, buildFilename, downloadMedia, downloadAllMedia, addButtons, scan } = context.api;
 
 (async () => {
   const media = collectMedia(tweet);
@@ -101,6 +111,13 @@ const { collectMedia, buildFilename, downloadAllMedia, addButtons, scan } = cont
   assert.equal(saved.length, 4);
   assert.equal(saved[0], '用户@user-正文-1.mp4');
   assert.equal(saved[3], '用户@user-正文-4.png');
+  assert.deepEqual(nativeDownloads.map(item => item.url), media.map(item => item.url).slice());
+  downloadError = 'not_permitted';
+  await downloadMedia(media[0].url, 'fallback.mp4');
+  assert.equal(saved.at(-1), 'fallback.mp4');
+  downloadError = 'not_succeeded';
+  await assert.rejects(downloadMedia(media[0].url, 'failed.mp4'), /not_succeeded/);
+  assert.equal(saved.length, 5);
   assert.equal(download.disabled, false);
   assert.equal(copy.disabled, false);
   clipboard = '';
