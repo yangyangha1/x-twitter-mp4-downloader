@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         X/Twitter MP4 direct links + download
 // @namespace    local.codex
-// @version      1.8.2
+// @version      1.8.3
 // @updateURL    https://raw.githubusercontent.com/yangyangha1/x-twitter-mp4-downloader/main/x-twitter-mp4-downloader.user.js
 // @downloadURL  https://raw.githubusercontent.com/yangyangha1/x-twitter-mp4-downloader/main/x-twitter-mp4-downloader.user.js
 // @description  Copy all media links or download all videos and images from X/Twitter posts.
@@ -26,6 +26,8 @@
   const mediaCache = new Map();
   const pending = new Map();
   const controls = new WeakMap();
+  // In-memory only: a new page load starts with no completion marks.
+  const completedPosts = new Set();
 
   if (document.getElementById('x-mp4-downloader-style')) return;
   const style = document.createElement('style');
@@ -97,6 +99,20 @@
 
     .x-mp4-button:disabled {
       cursor: default;
+    }
+
+    .x-mp4-button:has([data-x-mp4-download-complete]:not(:empty)) > svg {
+      display: none !important;
+    }
+
+    [data-x-mp4-download-complete]:not(:empty) {
+      color: rgb(0, 160, 105);
+      font-size: 16px;
+      line-height: 1;
+    }
+
+    [data-x-mp4-download-complete]:empty {
+      display: none;
     }
 
     .x-mp4-button.x-mp4-copied,
@@ -381,7 +397,7 @@
     return wrapper;
   }
 
-  function submitDownloads(result, retry, onUnavailable) {
+  function submitDownloads(result, retry, onUnavailable, onComplete = () => {}) {
     if (typeof GM_download !== 'function' || GM_info.downloadMode !== 'browser') {
       throw new Error('请在油猴设置中将下载模式设为「浏览器 API」。');
     }
@@ -408,6 +424,7 @@
           mode: 'browser',
           saveAs: false,
           conflictAction: 'uniquify',
+          onload() { onComplete(item.index); },
           onerror({ error } = {}) {
             if (['not_enabled', 'not_whitelisted', 'not_permitted', 'not_supported'].includes(error)) {
               onUnavailable({ index: item.index, message: '请检查油猴下载权限及扩展名白名单（' + error + '）' });
@@ -533,7 +550,12 @@
     downloadWrapper.appendChild(downloadButton);
 
     const status = document.createElement('span');
-    downloadButton.appendChild(status);
+    const completion = document.createElement('span');
+    completion.dataset.xMp4DownloadComplete = ref.id;
+    completion.setAttribute('aria-label', '全部下载完成');
+    completion.textContent = completedPosts.has(ref.id) ? '√' : '';
+    downloadButton.append(status, completion);
+    let batch;
     let resetDownload;
     let retry = null;
     let previousResult;
@@ -565,7 +587,19 @@
         previousResult = result;
         const selection = retry;
         retry = null;
-        submitDownloads(result, selection, showFailure).forEach(showFailure);
+        if (!selection || !batch) batch = { count: result.total, done: new Set() };
+        const submitted = batch;
+        function showCompletion(index) {
+          submitted.done.add(index);
+          if (submitted.count < 1 || submitted.done.size !== submitted.count || completedPosts.has(ref.id)) return;
+          completedPosts.add(ref.id);
+          completion.textContent = '√';
+          // The original button may have been detached while Chrome was downloading.
+          for (const marker of document.querySelectorAll?.('[data-x-mp4-download-complete="' + ref.id + '"]') || []) {
+            marker.textContent = '√';
+          }
+        }
+        submitDownloads(result, selection, showFailure, showCompletion).forEach(showFailure);
         if (!failures.size) {
           status.textContent = '已请求';
           downloadButton.title = '请在浏览器下载列表查看';

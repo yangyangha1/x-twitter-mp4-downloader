@@ -42,6 +42,7 @@ const timers = new Map();
 let clipboard;
 let respond = () => ({ status: tweet });
 let downloadError;
+const browserCompletions = [];
 let timerId = 0;
 const context = vm.createContext({
   TextEncoder,
@@ -64,7 +65,8 @@ const context = vm.createContext({
       assert.equal(decodeURIComponent(new URL(request.url).hash.slice('#xdl-filename='.length)), request.name);
       assert.equal(request.saveAs, false);
       assert.equal(request.onprogress, undefined);
-      assert.equal(request.onload, undefined);
+      assert.equal(typeof request.onload, 'function');
+      browserCompletions.push(request.onload);
     }
   },
   GM_xmlhttpRequest(request) {
@@ -193,14 +195,25 @@ async function testButtons(result) {
   await copy.events.click(click);
   assert.equal(clipboard, result.media.map(item => item.url).join('\r\n'));
   assert.equal(copy.children[1].textContent, '已复制');
+  browserCompletions.length = 0;
+  const completion = button.children.at(-1);
+  assert.equal(completion.textContent, '');
   downloadError = request => request.name.endsWith('-2.jpg') ? 'not_permitted' : null;
   await button.events.click(click);
   assert.equal(saved.length, 3);
   assert.match(button.title, /第 2 项/);
+  browserCompletions[0]();
+  browserCompletions[0](); // Duplicate callbacks must not count twice.
+  browserCompletions[1]();
+  browserCompletions[2]();
+  assert.equal(completion.textContent, '');
   downloadError = null;
   await button.events.click(click);
   assert.equal(saved.length, 4);
   assert.equal(saved.at(-1), '用户@user-正文-2.jpg');
+  assert.equal(completion.textContent, '');
+  browserCompletions[3]();
+  assert.equal(completion.textContent, '√');
   downloadError = () => 'not_permitted';
   await button.events.click(click);
   assert.equal([...timers.values()].some(t => t.delay === 1800), false);
@@ -215,6 +228,8 @@ async function testButtons(result) {
   respond = () => ({ status: { ...tweet, id: '456', media: { all: [video, bad, photo] } } });
   addButtons(article);
   const partialButton = bar.children[1].children[0];
+  assert.equal(partialButton.children.at(-1).textContent, '');
+  browserCompletions.length = 0;
   await partialButton.events.click(click);
   assert.equal(saved.length, 2);
   assert.match(partialButton.title, /第 2 项/);
@@ -222,7 +237,26 @@ async function testButtons(result) {
   await partialButton.events.click(click);
   assert.equal(saved.length, 3);
   assert.equal(saved.at(-1), '用户@user-正文-2.mp4');
+  browserCompletions[2]();
+  browserCompletions[0]();
+  assert.equal(partialButton.children.at(-1).textContent, '');
+  links.splice(1, 1, link('user/status/567'));
+  addButtons(article); // Detach the clicked button, then rebuild the original post.
+  links.splice(1, 1, link('user/status/456'));
+  addButtons(article);
+  const redrawnMarker = bar.children[1].children[0].children.at(-1);
+  const originalQuery = context.document.querySelectorAll;
+  context.document.querySelectorAll = () => [redrawnMarker];
+  browserCompletions[1]();
+  assert.equal(redrawnMarker.textContent, '√');
+  context.document.querySelectorAll = originalQuery;
+  links.splice(1, 1, link('user/status/567'));
+  addButtons(article);
+  links.splice(1, 1, link('user/status/456'));
+  addButtons(article);
+  assert.equal(bar.children[1].children[0].children.at(-1).textContent, '√');
 }
+
 
 (async () => {
   const result = await testSources();
