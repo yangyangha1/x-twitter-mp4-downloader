@@ -1,14 +1,16 @@
 // ==UserScript==
 // @name         X/Twitter MP4 direct links + download
 // @namespace    local.codex
-// @version      1.9.0
+// @version      1.10.0
 // @updateURL    https://raw.githubusercontent.com/yangyangha1/x-twitter-mp4-downloader/main/x-twitter-mp4-downloader.user.js
 // @downloadURL  https://raw.githubusercontent.com/yangyangha1/x-twitter-mp4-downloader/main/x-twitter-mp4-downloader.user.js
-// @description  Copy media links or download images and videos from X/Twitter and Weibo posts.
+// @description  Copy media links or download images and videos from X/Twitter, Weibo and Instagram posts.
 // @match        https://x.com/*
 // @match        https://twitter.com/*
 // @match        https://weibo.com/*
 // @match        https://www.weibo.com/*
+// @match        https://www.instagram.com/*
+// @match        https://instagram.com/*
 // @grant        GM_xmlhttpRequest
 // @grant        GM_setClipboard
 // @grant        GM_download
@@ -19,6 +21,8 @@
 // @connect      pbs.twimg.com
 // @connect      sinaimg.cn
 // @connect      weibocdn.com
+// @connect      cdninstagram.com
+// @connect      fbcdn.net
 // @run-at       document-idle
 // ==/UserScript==
 
@@ -26,9 +30,11 @@
   'use strict';
 
   const weiboPage = /^(?:www\.)?weibo\.com$/i.test(location.hostname || '');
-  const postSelector = weiboPage ? 'article' : 'article, [role="article"]';
+  const instagramPage = /^(?:www\.)?instagram\.com$/i.test(location.hostname || '');
+  const postSelector = weiboPage ? 'article' : instagramPage ?
+    'article, [role="dialog"], main[data-x-mp4-ig-single]' : 'article, [role="article"]';
   const quoteSelector = weiboPage ? 'blockquote, [class*="retweeted_"], [class*="retweet_"]' :
-    '[data-testid="quoteTweet"], blockquote';
+    instagramPage ? 'blockquote' : '[data-testid="quoteTweet"], blockquote';
   const mediaCache = new Map();
   const pending = new Map();
   const controls = new WeakMap();
@@ -363,7 +369,8 @@
     if (!refresh && cached && cached.expires > Date.now()) return cached.result;
     if (pending.has(cacheKey)) return pending.get(cacheKey);
     mediaCache.delete(cacheKey);
-    const request = ref.site === 'weibo' ? fetchWeiboMedia(ref) : fetchMedia(ref);
+    const request = ref.site === 'weibo' ? fetchWeiboMedia(ref) :
+      ref.site === 'instagram' ? fetchInstagramMedia(ref) : fetchMedia(ref);
     pending.set(cacheKey, request);
     try {
       const result = await request;
@@ -549,6 +556,234 @@
     };
   }
 
+  // The Instagram adapter reads data already available to the selected post,
+  // then falls back to a single same-origin metadata request when needed.
+  const instagramAlphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+
+  function instagramPermalink(value) {
+    if (!value) return null;
+    try {
+      const url = new URL(value, location.origin);
+      if (url.protocol !== 'https:' || !/^(?:www\.)?instagram\.com$/i.test(url.hostname)) return null;
+      const match = url.pathname.match(/^\/(?:[\w.]+\/)?(p|reel|reels|tv)\/([A-Za-z0-9_-]{5,22})\/?$/);
+      if (!match) return null;
+      return { id: match[2], kind: match[1], pathname: url.pathname };
+    } catch {
+      return null;
+    }
+  }
+
+  function getInstagramReference(article) {
+    const links = new Map();
+    const times = new Set();
+    for (const link of article.querySelectorAll('a[href]')) {
+      if (link.closest(postSelector) !== article) continue;
+      const parsed = instagramPermalink(link.getAttribute('href'));
+      if (!parsed) continue;
+      links.set(parsed.id, parsed);
+      if (link.querySelector('time')) times.add(parsed.id);
+    }
+    const page = instagramPermalink(location.href);
+    const declaredPage = instagramPermalink(document.querySelector('link[rel="canonical"]')?.getAttribute('href'));
+    const onlyArticle = page && declaredPage?.id === page.id && article.matches('article') &&
+      document.querySelectorAll('main article').length === 1 && Boolean(article.closest('main'));
+    const standalone = article.hasAttribute('data-x-mp4-ig-single') || onlyArticle ||
+      (article.matches('[role="dialog"]') && !article.querySelector('article') && Boolean(article.querySelector('video, img')));
+    const exact = times.size === 1 ? links.get(times.values().next().value) :
+      links.size === 1 ? links.values().next().value :
+        page && (links.has(page.id) || (!links.size && standalone)) ? page : null;
+    if (!exact) return null;
+    let handle = '';
+    for (const link of article.querySelectorAll('header a[href]')) {
+      const path = link.getAttribute('href') || '';
+      const match = path.match(/^\/([A-Za-z0-9_.]{1,30})\/?(?:\?.*)?$/);
+      if (match && !['explore', 'accounts', 'stories', 'reels', 'direct'].includes(match[1])) {
+        handle = match[1]; break;
+      }
+    }
+    return { ...exact, site: 'instagram', handle, article };
+  }
+
+  function getInstagramActionBar(article) {
+    for (const label of article.querySelectorAll('svg[aria-label], [role="button"][aria-label], button[aria-label]')) {
+      if (label.closest(postSelector) !== article) continue;
+      if (!/^(?:like|unlike|赞|取消赞|comment|评论|save|收藏)$/i.test(label.getAttribute('aria-label') || '')) continue;
+      const anchor = label.closest('button, [role="button"]');
+      for (let row = anchor?.parentElement, level = 0; row && row !== article && level < 5;
+        row = row.parentElement, level++) {
+        if ([...row.querySelectorAll('button, [role="button"]')].filter(x =>
+          x.closest(postSelector) === article && !x.closest('[data-x-mp4-action]')).length >= 2) return row;
+      }
+    }
+    return null;
+  }
+
+  function markInstagramDetail() {
+    const old = document.querySelector('main[data-x-mp4-ig-single]');
+    const route = instagramPermalink(location.href);
+    const main = route ? document.querySelector('main') : null;
+    // A Reel can have no article wrapper. Only use a lone media scope; never
+    // treat the entire scrolling Reels feed as the selected post.
+    const target = main && !main.querySelector('article, [role="dialog"]') &&
+      main.querySelectorAll('video').length === 1 ? main : null;
+    if (old && old !== target) {
+      addButtons(old, null, null);
+      delete old.dataset.xMp4IgSingle;
+      delete old.dataset.xMp4PostTree;
+    }
+    if (target) target.dataset.xMp4IgSingle = '1';
+    return target;
+  }
+
+  function instagramId(code) {
+    let number = 0n;
+    for (const character of code) {
+      const digit = instagramAlphabet.indexOf(character);
+      if (digit < 0) return '';
+      number = number * 64n + BigInt(digit);
+    }
+    return number > 0n && number < (1n << 64n) ? String(number) : '';
+  }
+
+  function instagramFile(value, kind) {
+    if (typeof value !== 'string' || !value.startsWith('https://')) return null;
+    try {
+      const url = new URL(value);
+      if (url.port || url.username || url.password ||
+          !/(^|\.)(cdninstagram\.com|fbcdn\.net)$/i.test(url.hostname)) return null;
+      const suffix = url.pathname.match(/\.([a-z0-9]{2,5})$/i)?.[1]?.toLowerCase();
+      if (/\.(?:m3u8|mpd|ts|m4s)$/i.test(url.pathname)) return null;
+      if (kind === 'video' && suffix !== 'mp4') return null;
+      if (kind === 'image' && !/^(?:jpe?g|png|gif|webp|avif)$/.test(suffix || '')) return null;
+      url.hash = '';
+      return { url: url.href, extension: '.' + suffix };
+    } catch {
+      return null;
+    }
+  }
+
+  function chooseInstagramFile(node) {
+    const video = node?.is_video || node?.media_type === 2 || /Video$/.test(node?.__typename || '') ||
+      Boolean(node?.video_versions?.length || node?.video_url) || node?.['@type'] === 'VideoObject';
+    const variants = video ? node?.video_versions : node?.image_versions2?.candidates || node?.display_resources;
+    const ranked = Array.isArray(variants) ? variants.slice().sort((a, b) =>
+      ((Number(b?.width || b?.config_width) || 0) * (Number(b?.height || b?.config_height) || 0)) -
+      ((Number(a?.width || a?.config_width) || 0) * (Number(a?.height || a?.config_height) || 0))) : [];
+    const links = ranked.map(item => item?.url || item?.src);
+    if (video) links.push(node?.video_url, node?.contentUrl);
+    else links.push(node?.display_url, node?.display_src, typeof node?.image === 'string' ? node.image : node?.image?.url);
+    for (const link of links) {
+      const file = instagramFile(link, video ? 'video' : 'image');
+      if (file) return file;
+    }
+    return null;
+  }
+
+  function instagramMatches(node, ref, id) {
+    const code = node?.code || node?.shortcode;
+    if (typeof code === 'string') return code === ref.id;
+    if (node?.['@type'] === 'VideoObject' || node?.['@type'] === 'ImageObject') {
+      if ([node.url, node['@id'], node.embedUrl].some(url => instagramPermalink(url)?.id === ref.id)) return true;
+    }
+    const key = node?.pk ?? node?.id;
+    return Boolean(id && (typeof key === 'string' || Number.isSafeInteger(key)) &&
+      String(key).split('_')[0] === id);
+  }
+
+  function normalizeInstagramPost(node, ref) {
+    const list = node.carousel_media || node.edge_sidecar_to_children?.edges;
+    const carousel = Array.isArray(list) || node.media_type === 8 || /Sidecar$/.test(node.__typename || '');
+    const items = carousel ? Array.isArray(list) ? list.map(item => item?.node || item) : [] : [node];
+    const declared = Number(node.carousel_media_count);
+    const total = Math.max(items.length, carousel ? 2 : 1,
+      Number.isInteger(declared) && declared > 0 && declared <= 50 ? declared : 0);
+    if (total > 50) return null;
+    const user = node.owner || node.user || {};
+    const result = { media: [], failures: [], total,
+      ref: { id: ref.id, handle: ref.handle, site: 'instagram' },
+      authorHandle: user.username || ref.handle || 'instagram',
+      authorName: user.full_name || user.username || ref.handle || 'Instagram',
+      text: node.caption?.text || (typeof node.caption === 'string' ? node.caption : '') ||
+        node.edge_media_to_caption?.edges?.[0]?.node?.text || node.description || '' };
+    for (let index = 0; index < total; index++) {
+      const file = chooseInstagramFile(items[index]);
+      if (file) result.media.push({ ...file, index });
+      else result.failures.push({ index, message: '没有可直接下载的媒体（不支持分片流）' });
+    }
+    return result;
+  }
+
+  function instagramEmbeddedPost(ref, id) {
+    let visited = 0, bytes = 0, partial;
+    for (const script of document.querySelectorAll('script[type="application/json"], script[type="application/ld+json"]')) {
+      const raw = script.textContent || '';
+      if (!raw || raw.length > 3_000_000) continue;
+      bytes += raw.length;
+      if (bytes > 9_000_000) break;
+      let data;
+      try { data = JSON.parse(raw); } catch { continue; }
+      const nodes = [data];
+      while (nodes.length && visited++ < 55_000) {
+        const node = nodes.pop();
+        if (!node || typeof node !== 'object') continue;
+        if (instagramMatches(node, ref, id)) {
+          const candidate = normalizeInstagramPost(node, ref);
+          if (candidate?.media.length && !candidate.failures.length &&
+              (!partial || candidate.total >= partial.total)) {
+            // Keep scanning so a duplicate first-slide preview cannot beat a
+            // carousel with the same shortcode and all of its original media.
+            if (!partial || candidate.total > partial.total || partial.failures.length) partial = candidate;
+          } else if (candidate && candidate.total > (partial?.total || 0)) {
+            partial = candidate;
+          }
+        }
+        for (const child of Object.values(node)) if (child && typeof child === 'object') nodes.push(child);
+      }
+      if (visited >= 55_000) break;
+    }
+    return partial;
+  }
+
+  function instagramVisibleVideo(ref) {
+    if (!['reel', 'reels', 'tv'].includes(ref.kind)) return null;
+    const videos = ref.article?.querySelectorAll('video');
+    if (!videos || videos.length !== 1) return null;
+    const video = videos[0];
+    const file = instagramFile(video.currentSrc || video.src, 'video');
+    if (!file) return null;
+    const handle = ref.handle || 'instagram';
+    return { ref: { id: ref.id, handle, site: 'instagram' }, text: '', authorHandle: handle,
+      authorName: handle, total: 1, failures: [], media: [{ ...file, index: 0 }] };
+  }
+
+  async function fetchInstagramMedia(ref) {
+    const id = instagramId(ref.id);
+    const pageResult = instagramEmbeddedPost(ref, id);
+    if (pageResult?.media.length && !pageResult.failures.length && pageResult.total > 1) return pageResult;
+    let problem;
+    if (id) {
+      try {
+        const url = new URL('/api/v1/media/' + id + '/info/', location.origin);
+        const response = await fetch(url.href, {
+          credentials: 'same-origin', redirect: 'error', signal: AbortSignal.timeout(8000),
+          // Public identifier for Instagram's web client, not an account credential.
+          headers: { Accept: 'application/json', 'X-IG-App-ID': '936619743392459' }
+        });
+        if (!response.ok) throw new Error('Instagram 无法读取此帖（HTTP ' + response.status + '）');
+        const data = await response.json();
+        const node = Array.isArray(data.items) && data.items.find(item => instagramMatches(item, ref, id));
+        if (!node) throw new Error('Instagram 没有返回对应帖子');
+        const result = normalizeInstagramPost(node, ref);
+        if (result?.media.length && result.total >= (pageResult?.total || 0) &&
+            result.media.length >= (pageResult?.media.length || 0)) return result;
+      } catch (error) { problem = error; }
+    }
+    if (pageResult?.media.length && (!pageResult.failures.length || pageResult.total > 1)) return pageResult;
+    const visible = !pageResult?.failures.length ? instagramVisibleVideo(ref) : null;
+    if (visible) return visible;
+    throw problem || new Error('未找到可直下的 Instagram 媒体，请打开帖子或 Reel 后再试');
+  }
+
   function createSvgIcon(pathData, size = 18) {
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     svg.setAttribute('viewBox', '0 0 24 24');
@@ -596,7 +831,7 @@
         const downloadUrl = new URL(item.url);
         // URL fragments stay in Chrome and are not sent to the media server.
         // The optional Chrome filename helper can use this if another extension overrides name.
-        if (result.ref.site !== 'weibo') downloadUrl.hash = 'xdl-filename=' + encodeURIComponent(name);
+        if (!result.ref.site) downloadUrl.hash = 'xdl-filename=' + encodeURIComponent(name);
         GM_download({
           url: downloadUrl.href,
           name,
@@ -657,7 +892,7 @@
       if (current.group !== target) delete current.group.dataset.xMp4Group;
       if (bar) current.fallback.remove();
       else if (target.parentElement !== article) article.appendChild(target);
-      if (bar && ref.site !== 'weibo') bar.dataset.xMp4Group = '1';
+      if (bar && !ref.site) bar.dataset.xMp4Group = '1';
       if (current.copy.parentElement !== target || current.download.parentElement !== target) {
         target.append(current.copy, current.download);
       }
@@ -669,7 +904,7 @@
     fallback.dataset.xMp4ActionOwner = '1';
     const group = bar || fallback;
     if (bar) {
-      if (ref.site !== 'weibo') bar.dataset.xMp4Group = '1';
+      if (!ref.site) bar.dataset.xMp4Group = '1';
     } else article.appendChild(fallback);
 
     const copyWrapper = createActionItem();
@@ -819,10 +1054,12 @@
       .map(article => {
         const quoted = article.closest(quoteSelector);
         const ref = quoted ? null : weiboPage ?
-          (hasWeiboMedia(article) ? getWeiboReference(article) : null) : getPostReference(article);
+          (hasWeiboMedia(article) ? getWeiboReference(article) : null) :
+          instagramPage ? getInstagramReference(article) : getPostReference(article);
         return {
           article, ref,
-          bar: quoted ? null : weiboPage ? getWeiboActionBar(article) : findActionBar(article)
+          bar: quoted ? null : weiboPage ? getWeiboActionBar(article) :
+            instagramPage ? getInstagramActionBar(article) : findActionBar(article)
         };
       });
     const entries = new Map(facts.map(fact => [fact.article, fact]));
@@ -882,10 +1119,15 @@
   }
 
   const initial = new Set();
+  if (instagramPage) markInstagramDetail();
   scansUnder(document, initial);
   initial.forEach(reconcileTree);
   new MutationObserver(records => {
     const changed = new Set();
+    if (instagramPage && (instagramPermalink(location.href) || document.querySelector('main[data-x-mp4-ig-single]'))) {
+      const detail = markInstagramDetail();
+      if (detail) changed.add(detail);
+    }
     for (const record of records) {
       if (record.target.closest?.('[data-x-mp4-action]')) continue;
       const article = record.target.closest?.(postSelector);
@@ -907,7 +1149,7 @@
     }
   }).observe(document.body, {
     childList: true, subtree: true, attributes: true,
-    attributeFilter: weiboPage ? ['href', 'src', 'class'] :
+    attributeFilter: weiboPage ? ['href', 'src', 'class'] : instagramPage ? ['href', 'src', 'aria-label', 'role'] :
       ['href', 'data-engagement-action', 'data-testid', 'role', 'aria-label']
   });
 })();

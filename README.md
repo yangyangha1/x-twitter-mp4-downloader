@@ -1,23 +1,23 @@
 # X/Twitter MP4 Downloader
 
-Tampermonkey userscript for X/Twitter and Weibo posts with videos or images. It adds a copy-link button and a download button to each post's action bar. Current version: **1.9.0**.
+Tampermonkey userscript for X/Twitter, Weibo and Instagram posts with videos or images. It adds a copy-link button and a download button to each post's action bar. Current version: **1.10.0**.
 
 ## Features
 
 - Queries the FxTwitter v2 status and conversation endpoints in parallel. If both fail, it tries the legacy ID, X embed and legacy author endpoints. Only media from the requested post ID is accepted. Restricted, deleted or unavailable posts can still fail.
-- On X, chooses MP4 quality by height (including dimensions in the URL), then bitrate. On both sites, copying and downloading share pending requests and a five-minute cache of complete results.
+- On X, chooses MP4 quality by height (including dimensions in the URL), then bitrate. Across supported sites, copying and downloading share pending requests and a five-minute cache of complete results.
 - Copies **all video and image links**, one link per line (CRLF). The button keeps showing `已复制` after success and remains available for another click.
 - Downloads the supported direct videos and images in a post. X uses the highest available MP4; Weibo prefers the site-provided playback ordering and original images.
 - Submits media URLs and filenames to Chrome through Tampermonkey in Browser API download mode. Chrome alone transfers the files and reports progress or completion. The script reports lookup and download configuration errors; it does not buffer, cancel, or retry a Chrome-managed transfer. After Chrome reports all media in a batch complete, the download icon changes to a check mark until the page is refreshed.
-- Supports `x.com`, `twitter.com`, `weibo.com`, and `www.weibo.com` on desktop. The buttons follow dynamically loaded posts.
+- Supports `x.com`, `twitter.com`, `weibo.com`, `www.weibo.com`, `instagram.com`, and `www.instagram.com` on desktop. The buttons follow dynamically loaded posts.
 - Keeps one button pair per rendered post, including when X nests two post wrappers, and restores the pair after an action-bar redraw. If a post is identifiable but the bar is missing, the buttons appear below the post until the bar returns.
 
 ## Install
 
 1. Install the [Tampermonkey browser extension](https://www.tampermonkey.net/).
 2. Open [`x-twitter-mp4-downloader.user.js`](x-twitter-mp4-downloader.user.js) on GitHub and choose **Raw**; Tampermonkey will offer to install it.
-3. Confirm the updated script permissions. X metadata uses FxTwitter and the X embed fallback; Weibo uses its own site and media hosts.
-4. Reload X/Twitter or Weibo. Use the link button to copy all media URLs, or the download arrow to save all media files. If the browser asks, allow multiple downloads for that site.
+3. Confirm the updated script permissions. X metadata uses FxTwitter and the X embed fallback; Weibo and Instagram use their own sites and media hosts.
+4. Reload the relevant site in desktop Chrome. Use the link button to copy all media URLs, or the download arrow to save all media files. If the browser asks, allow multiple downloads for that site.
 
 The script includes explicit `@updateURL` and `@downloadURL` links to the GitHub Raw file. Update checks follow your userscript manager's settings.
 
@@ -26,6 +26,12 @@ The script includes explicit `@updateURL` and `@downloadURL` links to the GitHub
 - Go to a media post on desktop Weibo. On click, the script reads the clicked post from Weibo’s own same-origin post endpoint, as the browser’s existing Weibo session permits. It never sends Weibo login credentials to a third-party resolver or fetches the timeline in the background.
 - Downloads original images when available, direct videos, mixed posts and live-photo motion files. For a repost, it uses the quoted post's media and author. No segmented stream assembly, search/mobile page integration, or video cover downloading. Weibo downloads use the same browser-managed flow and filename format, with the numeric account ID after `@`.
 - This implementation was independently written with reference to the observed behavior of **weibo一键下载 1.0.9** (vacabun): identify the visible post, then read the image and playback data returned by Weibo. It does not reuse the original extension's file-buffering download implementation.
+
+## Instagram
+
+- Desktop post and Reel pages are supported; ordinary photos, direct MP4s and mixed-media carousels can use the same copy/download buttons. Carousel files preserve their original order; missing direct URLs are reported rather than treated as completed downloads. Stories, highlights, profile archives and stream assembly are outside this version's scope.
+- On click, the adapter checks JSON already in the current page for the exact post. When needed, it makes one same-origin request to Instagram's post metadata endpoint. The browser may use its existing Instagram session on Instagram only. The script doesn't read account cookies, upload them to a resolver, scan the timeline over the network, or fetch media into its own memory. Only Instagram/Facebook HTTPS media CDN links are accepted.
+- The implementation is independent and follows two MIT-licensed references: [Instagram Media Capture](https://github.com/adojos/tampermonkey-insta-media-capture/tree/a490c58fd61bcb7a08bd98fb0f74a6aceaeb603b) for structured page data and [Instagram Download Button](https://github.com/y252328/Instagram_Download_Button) for the post-media metadata structure. No external downloader or runtime dependency is loaded.
 
 ## Filename
 
@@ -53,8 +59,9 @@ The helper only proposes a filename for tagged Tampermonkey downloads from the t
 - `video.twimg.com` for MP4 URLs and video downloads.
 - `pbs.twimg.com` for original-size images.
 - Weibo’s same-origin post endpoint, plus Weibo media hosts under `sinaimg.cn` and `weibocdn.com`.
+- Instagram’s same-origin media endpoint, plus media hosts under `cdninstagram.com` and `fbcdn.net`.
 - No external JavaScript libraries or build step.
 
 ## Check
 
-Run `node test-media.cjs`, `node test-weibo.cjs` and `node test-filename-helper.cjs` for offline regressions. The former tests lookup, filename generation and handoff parameters, not Chrome disk output. Serve this directory locally and open `test-buttons.html` in Chrome for the DOM regression (Home, Discover More, post detail, and redraw fixtures).
+Run `node test-media.cjs`, `node test-weibo.cjs`, `node test-instagram.cjs` and `node test-filename-helper.cjs` for offline regressions. The former tests lookup, filename generation and handoff parameters, not Chrome disk output. Serve this directory locally and open `test-buttons.html` in Chrome for the DOM regression (Home, Discover More, post detail, and redraw fixtures).
