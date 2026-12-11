@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         X/Twitter MP4 direct links + download
 // @namespace    local.codex
-// @version      1.8.0
+// @version      1.8.1
 // @updateURL    https://raw.githubusercontent.com/yangyangha1/x-twitter-mp4-downloader/main/x-twitter-mp4-downloader.user.js
 // @downloadURL  https://raw.githubusercontent.com/yangyangha1/x-twitter-mp4-downloader/main/x-twitter-mp4-downloader.user.js
 // @description  Copy all media links or download all videos and images from X/Twitter posts.
@@ -10,6 +10,7 @@
 // @grant        GM_xmlhttpRequest
 // @grant        GM_setClipboard
 // @grant        GM_download
+// @grant        GM_info
 // @connect      api.fxtwitter.com
 // @connect      cdn.syndication.twimg.com
 // @connect      video.twimg.com
@@ -25,7 +26,9 @@
   const pending = new Map();
   const controls = new WeakMap();
 
+  if (document.getElementById('x-mp4-181-style')) return;
   const style = document.createElement('style');
+  style.id = 'x-mp4-181-style';
   style.textContent = `
     [data-x-mp4-group="1"] {
       display: flex !important;
@@ -49,6 +52,10 @@
       justify-content: flex-end;
       gap: 12px;
       width: 100%;
+    }
+
+    [data-x-mp4-current] .x-mp4-action-item:not([data-x-mp4-current-action]) {
+      display: none !important;
     }
 
     .x-mp4-action-item {
@@ -174,7 +181,8 @@
 
     const errors = [];
     let partial;
-    for (const [name, url] of sources) {
+    let active = true;
+    async function lookup([name, url]) {
       try {
         const data = await requestJson(url);
         const tweet = data.status?.id ? data.status : data.tweet || data;
@@ -189,13 +197,24 @@
           authorHandle: author?.screen_name || author?.screenName || author?.username || handle
         };
         if (!failures.length && (!partial || total >= partial.total)) return result;
-        if (!partial || (total >= partial.total && media.length > partial.media.length)) partial = result;
+        if (active && (!partial || (total >= partial.total && media.length > partial.media.length))) partial = result;
+        throw new Error('部分媒体不可用');
       } catch (error) {
-        errors.push(name + ' ' + error.message);
+        if (active) errors.push(name + ' ' + error.message);
+        throw error;
+      }
+    }
+    for (const group of [sources.slice(0, 2), sources.slice(2)]) {
+      try {
+        const result = await Promise.any(group.map(lookup));
+        active = false;
+        return result;
+      } catch {
+        // Try the next group of sources.
       }
     }
     if (partial) return partial;
-    throw new Error('未获取到可下载媒体，可能是帖子受限、没有媒体或服务暂时不可用。' + errors.join('，'));
+    throw new Error('未获取到可下载媒体。' + errors.join('，'));
   }
 
   function isMp4Url(value) {
@@ -342,129 +361,43 @@
     const wrapper = document.createElement('div');
     wrapper.className = 'x-mp4-action-item';
     wrapper.dataset.xMp4Action = '1';
+    wrapper.dataset.xMp4CurrentAction = '1';
     return wrapper;
   }
 
-  function downloadMedia(url, filename, report) {
-    if (typeof GM_download !== 'function') return downloadMediaAsBlob(url, filename, report);
-
-    return new Promise((resolve, reject) => {
-      GM_download({
-        url,
-        name: filename,
-        saveAs: false,
-        conflictAction: 'uniquify',
-        onload: resolve,
-        onprogress: event => report('直链下载', event),
-        onerror({ error, details } = {}) {
-          if (['not_enabled', 'not_whitelisted', 'not_permitted', 'not_supported'].includes(error)) {
-            downloadMediaAsBlob(url, filename, report).then(resolve, reject);
-            return;
-          }
-          const reason = typeof details === 'string' ? details : details?.current || details?.message;
-          reject(new Error(reason || error || '媒体下载失败'));
-        },
-        ontimeout: () => reject(new Error('媒体下载超时'))
-      });
-    });
-  }
-
-  function downloadMediaAsBlob(url, filename, report) {
-    report('兼容下载，接收完成后保存');
-    return new Promise((resolve, reject) => {
-      let timer;
-      let request;
-      let stopped = false;
-      function fail(message) {
-        stopped = true;
-        clearTimeout(timer);
-        reject(new Error(message));
-      }
-      function resetTimer() {
-        clearTimeout(timer);
-        timer = setTimeout(() => {
-          fail('兼容下载连续 90 秒无响应');
-          request?.abort();
-        }, 90000);
-      }
-      resetTimer();
-      request = GM_xmlhttpRequest({
-        method: 'GET',
-        url,
-        responseType: 'blob',
-        onprogress(event) {
-          if (stopped) return;
-          resetTimer();
-          report('兼容下载', event);
-        },
-        onload(response) {
-          if (stopped) return;
-          clearTimeout(timer);
-          if (response.status !== 200) return fail('媒体 HTTP ' + response.status);
-          const blob = response.response;
-          if (!blob?.size) return fail('媒体数据为空');
-          const expected = filename.endsWith('.mp4') ? /^video\/mp4$/i : /^image\/(jpeg|jpg|png|gif|webp)$/i;
-          const type = blob.type || response.responseHeaders?.match(/^content-type:\s*([^;\r\n]+)/im)?.[1];
-          if (!expected.test(type?.split(';')[0].trim())) return fail('返回内容与媒体类型不符');
-          try {
-            const blobUrl = URL.createObjectURL(blob);
-            const anchor = document.createElement('a');
-            anchor.href = blobUrl;
-            anchor.download = filename;
-            anchor.style.display = 'none';
-            document.body.appendChild(anchor);
-            try {
-              anchor.click();
-            } finally {
-              anchor.remove();
-              setTimeout(() => URL.revokeObjectURL(blobUrl), 30000);
-            }
-            resolve();
-          } catch (error) {
-            reject(error);
-          }
-        },
-        onerror: () => fail('媒体网络错误'),
-        onabort: () => fail('下载中断'),
-        ontimeout: () => fail('媒体下载超时')
-      });
-    });
-  }
-
-  async function downloadAllMedia(result, retry, onProgress, download = downloadMedia) {
-    const items = retry ? result.media.filter(item => retry.has(item.index)) : result.media;
+  function submitDownloads(result, retry, onUnavailable) {
+    if (typeof GM_download !== 'function' || GM_info.downloadMode !== 'browser') {
+      throw new Error('请在油猴设置中将下载模式设为「浏览器 API」。');
+    }
     const failures = result.failures.filter(item => !retry || retry.has(item.index));
     if (retry) {
       for (const index of retry) {
-        if (!items.some(item => item.index === index) && !failures.some(item => item.index === index)) {
+        if (!result.media.some(item => item.index === index) && !failures.some(item => item.index === index)) {
           failures.push({ index, message: '重新解析后未找到此项' });
         }
       }
     }
-    const total = items.length + failures.length;
-    let finished = failures.length;
-    let next = 0;
-    async function worker() {
-      while (next < items.length) {
-        const item = items[next++];
-        const filename = buildFilename(result.ref, result.text, result.authorName,
-          result.authorHandle, item.extension, item.index, result.total);
-        function report(mode, event) {
-          const percent = event?.total > 0 ? ' ' + Math.floor(100 * event.loaded / event.total) + '%' : '';
-          onProgress(finished, total, mode + percent + ' · ' + filename, percent.trim());
-        }
-        report('正在下载');
-        try {
-          await download(item.url, filename, report);
-        } catch (error) {
-          failures.push({ index: item.index, message: error.message });
-        }
-        finished++;
-        onProgress(finished, total, '已处理 ' + finished + '/' + total);
+    for (const item of result.media) {
+      if (retry && !retry.has(item.index)) continue;
+      const name = buildFilename(result.ref, result.text, result.authorName,
+        result.authorHandle, item.extension, item.index, result.total);
+      try {
+        GM_download({
+          url: item.url,
+          name,
+          saveAs: false,
+          conflictAction: 'uniquify',
+          onerror({ error } = {}) {
+            if (['not_enabled', 'not_whitelisted', 'not_permitted', 'not_supported'].includes(error)) {
+              onUnavailable({ index: item.index, message: '请检查油猴下载权限及扩展名白名单（' + error + '）' });
+            }
+          }
+        });
+      } catch (error) {
+        failures.push({ index: item.index, message: error.message });
       }
     }
-    await Promise.all(Array.from({ length: Math.min(3, items.length) }, worker));
-    return failures.sort((a, b) => a.index - b.index);
+    return failures;
   }
 
   function findActionBar(article) {
@@ -498,8 +431,10 @@
       previous.fallback.remove();
       delete previous.group.dataset.xMp4Group;
       controls.delete(article);
+      delete article.dataset.xMp4Current;
     }
     if (!ref) return;
+    article.dataset.xMp4Current = '1';
     const bar = findActionBar(article);
     const current = controls.get(article);
     if (current) {
@@ -582,49 +517,48 @@
     let resetDownload;
     let retry = null;
     let previousResult;
+    let attempt = 0;
     downloadButton.addEventListener('click', async event => {
       event.preventDefault();
       event.stopPropagation();
       clearTimeout(resetDownload);
       downloadButton.disabled = true;
+      const currentAttempt = ++attempt;
       downloadButton.style.color = '';
-      downloadButton.style.opacity = '0.65';
       status.textContent = '解析…';
-      downloadButton.title = '正在获取媒体链接…';
-
+      const failures = new Map();
+      function showFailure(item) {
+        if (currentAttempt !== attempt) return;
+        failures.set(item.index, item);
+        retry = new Set(failures.keys());
+        clearTimeout(resetDownload);
+        downloadButton.style.color = '#f4212e';
+        status.textContent = '重试';
+        downloadButton.title = describeFailures([...failures.values()]);
+      }
       try {
-        const needsResolution = retry && previousResult.failures.some(item => retry.has(item.index));
+        const needsResolution = retry && previousResult?.failures.some(item => retry.has(item.index));
         const result = retry && !needsResolution ? previousResult : await resolveMedia(ref, !!retry);
         if (retry && result.total !== previousResult.total) {
           throw new Error('媒体数量发生变化，请刷新帖子后重新下载');
         }
         previousResult = result;
-        const failures = await downloadAllMedia(result, retry, (finished, total, message, percent) => {
-          status.textContent = total === 1 && percent ? percent : finished + '/' + total;
-          downloadButton.title = message;
-        });
-        if (failures.length) {
-          retry = new Set(failures.map(item => item.index));
-          throw new Error(describeFailures(failures));
-        }
+        const selection = retry;
         retry = null;
-        previousResult = null;
-        downloadButton.style.color = '#00ba7c';
-        status.textContent = '已提交';
-        downloadButton.title = '已交给浏览器保存';
-        resetDownload = setTimeout(() => {
-          if (!downloadButton.isConnected) return;
-          downloadButton.style.color = '';
-          status.textContent = '';
-          downloadButton.title = '下载全部视频和图片';
-        }, 1800);
+        submitDownloads(result, selection, showFailure).forEach(showFailure);
+        if (!failures.size) {
+          status.textContent = '已请求';
+          downloadButton.title = '请在浏览器下载列表查看';
+          resetDownload = setTimeout(() => {
+            status.textContent = '';
+            downloadButton.title = '下载全部视频和图片';
+          }, 1800);
+        }
       } catch (error) {
-        downloadButton.style.color = '#f4212e';
-        status.textContent = retry ? '重试 ' + retry.size : '重试';
-        downloadButton.title = (retry ? '点击只重试失败项：' : '下载失败：') + error.message;
+        status.textContent = '重试';
+        downloadButton.title = error.message;
       } finally {
         downloadButton.disabled = false;
-        downloadButton.style.opacity = '1';
       }
     });
 

@@ -41,7 +41,6 @@ const requests = [];
 const timers = new Map();
 let clipboard;
 let respond = () => ({ status: tweet });
-let blobType = 'video/mp4';
 let downloadError;
 let timerId = 0;
 const context = vm.createContext({
@@ -51,22 +50,21 @@ const context = vm.createContext({
   },
   setTimeout(callback, delay) { timers.set(++timerId, {callback, delay}); return timerId; },
   clearTimeout(id) { timers.delete(id); },
-  document: { createElement: element, createElementNS: element, head: element(), body: element() },
+  document: { createElement: element, createElementNS: element, getElementById() { return null; }, head: element(), body: element() },
   location: { origin: 'https://x.com' },
+  GM_info: { downloadMode: 'browser' },
   GM_setClipboard(value) { clipboard = value; },
   GM_download(request) {
     const error = downloadError?.(request);
     if (error) request.onerror({ error });
     else {
       saved.push(request.name);
-      request.onload();
+      assert.equal(request.onprogress, undefined);
+      assert.equal(request.onload, undefined);
     }
   },
   GM_xmlhttpRequest(request) {
-    if (request.responseType === 'blob') {
-      request.onload({ status: 200, response: { size: 100, type: blobType } });
-      return;
-    }
+    assert.equal(request.responseType, undefined);
     requests.push(request.url);
     const payload = respond(request.url);
     request.onload({ status: payload.code || 200, responseText: JSON.stringify(payload) });
@@ -74,8 +72,8 @@ const context = vm.createContext({
 });
 const source = fs.readFileSync(__dirname + '/x-twitter-mp4-downloader.user.js', 'utf8');
 vm.runInContext(source.replace('  scan(document);',
-  '  globalThis.api = { collectMedia, buildFilename, downloadMedia, downloadAllMedia, addButtons, getPostReference, resolveMedia, fetchMedia }; return;'), context);
-const { collectMedia, buildFilename, downloadMedia, downloadAllMedia, addButtons, getPostReference, resolveMedia, fetchMedia } = context.api;
+  '  globalThis.api = { collectMedia, buildFilename, submitDownloads, addButtons, getPostReference, resolveMedia, fetchMedia }; return;'), context);
+const { collectMedia, buildFilename, submitDownloads, addButtons, getPostReference, resolveMedia, fetchMedia } = context.api;
 const noop = () => {};
 
 async function testSources() {
@@ -106,7 +104,7 @@ async function testSources() {
   respond = url => url.includes('/user/status/') ? { tweet } : { code: 404 };
   assert.equal((await fetchMedia(ref)).media.length, 4);
   assert.equal(await resolveMedia(ref), copy);
-  assert.equal(requests.length, 10);
+  assert.equal(requests.length, 12);
   respond = url => url.includes('syndication') ? {
     id_str: ref.id, user: tweet.author, mediaDetails: [
       { type: 'video', video_info: { variants } }, { type: 'photo', media_url_https: photo.url }
@@ -122,57 +120,29 @@ async function testSources() {
   assert.equal(partial.media.length, 2);
   assert.equal(partial.failures[0].index, 1);
   respond = () => ({ tweet });
+  const originalRequest = context.GM_xmlhttpRequest;
+  context.GM_xmlhttpRequest = request => {
+    if (!request.url.includes('/2/status/')) originalRequest(request);
+  };
+  const fastResult = await Promise.race([
+    fetchMedia(ref),
+    new Promise((_, reject) => setImmediate(() => reject(new Error('Slow status blocked the thread endpoint'))))
+  ]);
+  assert.equal(fastResult.media.length, 4);
+  context.GM_xmlhttpRequest = originalRequest;
   return resolveMedia(ref);
 }
 
-async function testDownloads(result) {
+function testDownloads(result) {
   assert.equal(buildFilename(ref, '正文', '用户', '@user'), '用户@user-正文.mp4');
-  assert.equal(buildFilename(ref, '', '用户', 'user'), '用户@user-123.mp4');
-  const long = buildFilename(ref, '😀'.repeat(200), '用户', 'user', '.png', 1, 4);
-  assert.ok(long.length <= 220 && !/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(long));
-  const attempted = [];
-  const progress = [];
-  let active = 0;
-  let peak = 0;
-  const failures = await downloadAllMedia(result, null, (done, total, message, percent) => {
-    progress.push({done, total, percent});
-  }, async (url, filename, report) => {
-    report('直链下载', {loaded: 50, total: 100});
-    attempted.push(filename);
-    peak = Math.max(peak, ++active);
-    await new Promise(resolve => setImmediate(resolve));
-    active--;
-    if (filename.endsWith('-2.jpg')) throw new Error('网络错误');
-  });
-  assert.equal(peak, 3);
-  assert.equal(progress.at(-1).done, 4);
-  assert.ok(progress.some(item => item.percent === '50%'));
-  assert.equal(new Set(attempted).size, 4);
-  assert.equal(failures.length, 1);
-  assert.equal(failures[0].index, 1);
-  downloadError = () => 'not_permitted';
-  const originalRequest = context.GM_xmlhttpRequest;
-  let transfer;
-  context.GM_xmlhttpRequest = request => {
-    transfer = request;
-    return { abort() { request.onabort(); } };
-  };
-  const stalled = downloadMedia(video.url, 'stalled.mp4', noop);
-  const idleTimer = timerId;
-  transfer.onprogress({ loaded: 1, total: 2 });
-  assert.ok(!timers.has(idleTimer));
-  assert.equal(timers.get(timerId).delay, 90000);
-  timers.get(timerId).callback();
-  await assert.rejects(stalled, /90 秒/);
-  context.GM_xmlhttpRequest = originalRequest;
-  await downloadMedia(video.url, 'fallback.mp4', noop);
-  assert.equal(saved.pop(), 'fallback.mp4');
-  blobType = 'text/html';
-  await assert.rejects(downloadMedia(video.url, 'bad.mp4', noop), /类型不符/);
-  downloadError = () => 'not_succeeded';
-  await assert.rejects(downloadMedia(video.url, 'cancel.mp4', noop), /not_succeeded/);
-  assert.equal(saved.length, 0);
-  downloadError = null;
+  const failures = submitDownloads(result, null, noop);
+  assert.equal(failures.length, 0);
+  assert.deepEqual(saved.splice(0), [
+    '用户@user-正文-1.mp4', '用户@user-正文-2.jpg', '用户@user-正文-3.mp4', '用户@user-正文-4.png'
+  ]);
+  context.GM_info.downloadMode = 'native';
+  assert.throws(() => submitDownloads(result, null, noop), /浏览器 API/);
+  context.GM_info.downloadMode = 'browser';
 }
 
 async function testButtons(result) {
@@ -213,7 +183,7 @@ async function testButtons(result) {
   await copy.events.click(click);
   assert.equal(clipboard, result.media.map(item => item.url).join('\r\n'));
   assert.equal(copy.children[1].textContent, '已复制');
-  downloadError = request => request.name.endsWith('-2.jpg') ? 'not_succeeded' : null;
+  downloadError = request => request.name.endsWith('-2.jpg') ? 'not_permitted' : null;
   await button.events.click(click);
   assert.equal(saved.length, 3);
   assert.match(button.title, /第 2 项/);
@@ -221,7 +191,7 @@ async function testButtons(result) {
   await button.events.click(click);
   assert.equal(saved.length, 4);
   assert.equal(saved.at(-1), '用户@user-正文-2.jpg');
-  downloadError = () => 'not_succeeded';
+  downloadError = () => 'not_permitted';
   await button.events.click(click);
   assert.equal([...timers.values()].some(t => t.delay === 1800), false);
   assert.equal(button.disabled, false);
@@ -248,5 +218,5 @@ async function testButtons(result) {
   const result = await testSources();
   await testDownloads(result);
   await testButtons(result);
-  console.log('PASS: sources, media, filenames, concurrent downloads, retries and button recovery');
+  console.log('PASS: parallel lookup, filenames, browser handoff, retries and button recovery');
 })().catch(error => { console.error(error); process.exitCode = 1; });

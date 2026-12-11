@@ -1,16 +1,14 @@
 # X/Twitter MP4 Downloader
 
-Tampermonkey userscript for X/Twitter posts with videos or images. It adds a copy-link button and a download button to each post's action bar. Current version: **1.8.0**.
+Tampermonkey userscript for X/Twitter posts with videos or images. It adds a copy-link button and a download button to each post's action bar. Current version: **1.8.1**.
 
 ## Features
 
-- Looks up the post by ID through FxTwitter v2. On failure it tries the conversation, legacy ID, X embed and legacy author endpoints. Only media from the requested post ID is accepted. Restricted, deleted or unavailable posts can still fail.
+- Queries the FxTwitter v2 status and conversation endpoints in parallel. If both fail, it tries the legacy ID, X embed and legacy author endpoints. Only media from the requested post ID is accepted. Restricted, deleted or unavailable posts can still fail.
 - Chooses MP4 quality by height (including dimensions in the URL), then bitrate. Copying and downloading share pending requests and a five-minute cache of complete results.
 - Copies **all video and image links**, one link per line (CRLF). The button keeps showing `已复制` after success and remains available for another click.
 - Downloads **all videos and images** in a post. Videos use the highest available MP4 quality; images request their original size.
-- Hands the media URL directly to Tampermonkey's download API when available. Tampermonkey may prompt for download permission. If the API is unavailable or blocked by its settings, the script falls back to buffering the file before saving.
-- Downloads up to three files at a time per post. The button shows progress and the tooltip lists individual errors. Click `重试` to retry only the failed items, retaining their original numbers. Valid files can be copied and downloaded even if one item cannot be resolved.
-- The compatibility download checks the response type and stops after 90 seconds without progress. Its success message means the file was submitted to the browser for saving.
+- Submits media URLs and filenames to Chrome through Tampermonkey in Browser API download mode. Chrome shows transfer progress and completion. The script reports lookup and download configuration errors.
 - Supports `x.com` and `twitter.com` and watches for posts loaded dynamically while scrolling.
 - Restores buttons when the page redraws the action bar. If a post is identifiable but the bar is missing, the buttons appear below the post until the bar returns.
 
@@ -44,4 +42,4 @@ For example: `马斯克@elonmusk-Starship flight test.mp4`. A post with multiple
 
 ## Check
 
-Run `node test-media.cjs` for offline regression tests covering API failover, mixed media, video quality, filenames, retries, progress, button restoration and download errors.
+Run `node test-media.cjs` for offline regression tests covering API failover, mixed media, video quality, filenames, retries, button restoration and download handoff.
