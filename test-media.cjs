@@ -44,6 +44,7 @@ let respond = () => ({ status: tweet });
 let downloadError;
 let timerId = 0;
 const context = vm.createContext({
+  TextEncoder,
   URL: class extends URL {
     static createObjectURL() { return 'blob:mock'; }
     static revokeObjectURL() {}
@@ -59,6 +60,9 @@ const context = vm.createContext({
     if (error) request.onerror({ error });
     else {
       saved.push(request.name);
+      assert.equal(request.mode, 'browser');
+      assert.equal(decodeURIComponent(new URL(request.url).hash.slice('#xdl-filename='.length)), request.name);
+      assert.equal(request.saveAs, false);
       assert.equal(request.onprogress, undefined);
       assert.equal(request.onload, undefined);
     }
@@ -71,7 +75,7 @@ const context = vm.createContext({
   }
 });
 const source = fs.readFileSync(__dirname + '/x-twitter-mp4-downloader.user.js', 'utf8');
-vm.runInContext(source.replace('  scan(document);',
+vm.runInContext(source.replace('  const initial = new Set();',
   '  globalThis.api = { collectMedia, buildFilename, submitDownloads, addButtons, getPostReference, resolveMedia, fetchMedia }; return;'), context);
 const { collectMedia, buildFilename, submitDownloads, addButtons, getPostReference, resolveMedia, fetchMedia } = context.api;
 const noop = () => {};
@@ -135,6 +139,12 @@ async function testSources() {
 
 function testDownloads(result) {
   assert.equal(buildFilename(ref, '正文', '用户', '@user'), '用户@user-正文.mp4');
+  const long = buildFilename(ref, '很长的正文😀'.repeat(70), '长名称'.repeat(70), '@user', '.jpg', 1, 2);
+  assert.ok(Buffer.byteLength(long, 'utf8') <= 220);
+  assert.match(long, /@user-.+-2\.jpg$/u);
+  assert.doesNotMatch(long, /[\uD800-\uDFFF]/u);
+  assert.equal(buildFilename(ref, '', '', '@user'), 'user@user-123.mp4');
+  assert.equal(buildFilename(ref, '正文', '../.', '@user'), '_@user-正文.mp4');
   const failures = submitDownloads(result, null, noop);
   assert.equal(failures.length, 0);
   assert.deepEqual(saved.splice(0), [

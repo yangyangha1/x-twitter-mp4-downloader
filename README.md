@@ -1,6 +1,6 @@
 # X/Twitter MP4 Downloader
 
-Tampermonkey userscript for X/Twitter posts with videos or images. It adds a copy-link button and a download button to each post's action bar. Current version: **1.8.1**.
+Tampermonkey userscript for X/Twitter posts with videos or images. It adds a copy-link button and a download button to each post's action bar. Current version: **1.8.2**.
 
 ## Features
 
@@ -8,9 +8,9 @@ Tampermonkey userscript for X/Twitter posts with videos or images. It adds a cop
 - Chooses MP4 quality by height (including dimensions in the URL), then bitrate. Copying and downloading share pending requests and a five-minute cache of complete results.
 - Copies **all video and image links**, one link per line (CRLF). The button keeps showing `已复制` after success and remains available for another click.
 - Downloads **all videos and images** in a post. Videos use the highest available MP4 quality; images request their original size.
-- Submits media URLs and filenames to Chrome through Tampermonkey in Browser API download mode. Chrome shows transfer progress and completion. The script reports lookup and download configuration errors.
+- Submits media URLs and filenames to Chrome through Tampermonkey in Browser API download mode. Chrome alone transfers the files and reports progress or completion. The script reports lookup and download configuration errors; it does not buffer, cancel, or retry a Chrome-managed transfer.
 - Supports `x.com` and `twitter.com` and watches for posts loaded dynamically while scrolling.
-- Restores buttons when the page redraws the action bar. If a post is identifiable but the bar is missing, the buttons appear below the post until the bar returns.
+- Keeps one button pair per rendered post, including when X nests two post wrappers, and restores the pair after an action-bar redraw. If a post is identifiable but the bar is missing, the buttons appear below the post until the bar returns.
 
 ## Install
 
@@ -29,7 +29,15 @@ Downloads use this format:
 显示用户名@用户ID-推文正文.mp4
 ```
 
-For example: `马斯克@elonmusk-Starship flight test.mp4`. A post with multiple media files uses names such as `马斯克@elonmusk-Starship flight test-1.mp4` and `马斯克@elonmusk-Starship flight test-2.jpg`. Images retain their image format. Characters that Windows does not allow in filenames are replaced with `_`. The post text is shortened only when needed to keep the filename within 220 characters; an empty post text falls back to the post ID.
+For example: `马斯克@elonmusk-Starship flight test.mp4`. A post with multiple media files uses names such as `马斯克@elonmusk-Starship flight test-1.mp4` and `马斯克@elonmusk-Starship flight test-2.jpg`. Images retain their image format. Characters that Windows does not allow in filenames are replaced with `_`. The post text is shortened only when needed to keep the filename within 220 UTF-8 bytes; an empty post text falls back to the post ID.
+
+### If Chrome saves the CDN name instead
+
+1. In Tampermonkey, set **Settings → Downloads → Browser API**. Do not use Native mode.
+2. If names still look like the CDN URL, temporarily disable other download-manager extensions and test again. [Chrome lets extensions override a download's suggested filename](https://developer.chrome.com/docs/extensions/reference/api/downloads#event-onDeterminingFilename). This behavior was reproduced with Chrono Download Manager. Browser automation can also change names: DevTools `allow` used the uncustomized name in this test, and `allowAndName` can save under a GUID. Use normal, unmanaged downloads to verify names.
+3. If you want to keep a conflicting download manager, the optional [Chrome filename helper](chrome-filename-helper) restores the filename without transferring or buffering any data. Download and unzip this repository, then open `chrome://extensions` → **Developer mode** → **Load unpacked** and select the `chrome-filename-helper` folder. Load it **after** the conflicting extension; Chrome uses the last-installed extension that proposes a filename. If your browser or organization does not permit unpacked extensions, use step 2 instead.
+
+The helper only proposes a filename for tagged Tampermonkey downloads from the two X media hosts. The tag is in the URL fragment; it is not sent to the CDN and does not alter copied media links. The helper has no site access or network code. Chrome still owns the download, including the file location, transfer state and duplicate-name handling.
 
 ## Dependencies and permissions
 
@@ -42,4 +50,4 @@ For example: `马斯克@elonmusk-Starship flight test.mp4`. A post with multiple
 
 ## Check
 
-Run `node test-media.cjs` for offline regression tests covering API failover, mixed media, video quality, filenames, retries, button restoration and download handoff.
+Run `node test-media.cjs` and `node test-filename-helper.cjs` for offline regressions. The former tests lookup, filename generation and handoff parameters, not Chrome disk output. Serve this directory locally and open `test-buttons.html` in Chrome for the DOM regression (Home, Discover More, post detail, and redraw fixtures).

@@ -1,0 +1,8 @@
+{
+  "manifest_version": 3,
+  "name": "X Downloader Filename Helper",
+  "version": "1.0.0",
+  "description": "Preserves X Downloader's filenames when another Chrome extension changes them. Does not transfer files.",
+  "permissions": ["downloads"],
+  "background": { "service_worker": "background.js" }
+}

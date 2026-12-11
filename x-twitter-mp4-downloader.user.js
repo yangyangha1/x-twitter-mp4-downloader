@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         X/Twitter MP4 direct links + download
 // @namespace    local.codex
-// @version      1.8.1
+// @version      1.8.2
 // @updateURL    https://raw.githubusercontent.com/yangyangha1/x-twitter-mp4-downloader/main/x-twitter-mp4-downloader.user.js
 // @downloadURL  https://raw.githubusercontent.com/yangyangha1/x-twitter-mp4-downloader/main/x-twitter-mp4-downloader.user.js
 // @description  Copy all media links or download all videos and images from X/Twitter posts.
@@ -22,13 +22,14 @@
   'use strict';
 
   const postSelector = 'article, [role="article"]';
+  const quoteSelector = '[data-testid="quoteTweet"], blockquote';
   const mediaCache = new Map();
   const pending = new Map();
   const controls = new WeakMap();
 
-  if (document.getElementById('x-mp4-181-style')) return;
+  if (document.getElementById('x-mp4-downloader-style')) return;
   const style = document.createElement('style');
-  style.id = 'x-mp4-181-style';
+  style.id = 'x-mp4-downloader-style';
   style.textContent = `
     [data-x-mp4-group="1"] {
       display: flex !important;
@@ -54,7 +55,8 @@
       width: 100%;
     }
 
-    [data-x-mp4-current] .x-mp4-action-item:not([data-x-mp4-current-action]) {
+    [data-x-mp4-post-tree] .x-mp4-action-item:not([data-x-mp4-action-owner]),
+    [data-x-mp4-post-tree] [data-x-mp4-fallback]:not([data-x-mp4-action-owner]) {
       display: none !important;
     }
 
@@ -299,24 +301,37 @@
   function sanitizeFilename(value) {
     return String(value || '')
       .replace(/[\\/:*?"<>|]/g, '_')
-      .replace(/[\u0000-\u001f]/g, '')
+      .replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, '')
       .replace(/\s+/g, ' ')
       .replace(/[. ]+$/g, '')
       .trim();
   }
 
-  function buildFilename(ref, text, authorName, authorHandle, extension = '.mp4', index = 0, total = 1) {
-    const name = sanitizeFilename(authorName || ref.handle);
-    const handle = sanitizeFilename(authorHandle || ref.handle).replace(/^@+/, '');
-    const prefix = name + '@' + handle + '-';
-    const suffix = (total > 1 ? '-' + (index + 1) : '') + extension;
-    let content = sanitizeFilename(cleanTweetText(text)) || ref.id;
+  const filenameEncoder = new TextEncoder();
 
-    // Windows has a 255-character component limit; leave room for path/tool differences.
-    const availableLength = Math.max(1, 220 - prefix.length - suffix.length);
-    if (content.length > availableLength) {
-      content = content.slice(0, availableLength).replace(/[\uD800-\uDBFF]$/, '');
+  function truncateFilenamePart(value, maxBytes) {
+    let output = '';
+    for (const character of value) {
+      const bytes = filenameEncoder.encode(character).length;
+      if (bytes > maxBytes) break;
+      maxBytes -= bytes;
+      output += character;
     }
+    return output.trimEnd();
+  }
+
+  function buildFilename(ref, text, authorName, authorHandle, extension = '.mp4', index = 0, total = 1) {
+    const handle = sanitizeFilename(authorHandle || ref.handle).replace(/^@+/, '') || ref.handle || 'i';
+    const candidate = sanitizeFilename(authorName) || sanitizeFilename(ref.handle) || handle;
+    const suffix = (total > 1 ? '-' + (index + 1) : '') + extension;
+    // Allow for both POSIX byte limits and Chrome's duplicate suffix, without splitting Unicode.
+    const handleAndSuffix = '@' + handle + '-' + suffix;
+    const nameBudget = Math.max(1, Math.min(96, 220 - filenameEncoder.encode(handleAndSuffix + ref.id).length));
+    const name = truncateFilenamePart(candidate, nameBudget).replace(/^\.+/, '') || 'X';
+    const prefix = name + '@' + handle + '-';
+    const budget = Math.max(1, 220 - filenameEncoder.encode(prefix + suffix).length);
+    const content = truncateFilenamePart(sanitizeFilename(cleanTweetText(text)), budget)
+      || truncateFilenamePart(ref.id, budget);
     return prefix + content + suffix;
   }
 
@@ -361,6 +376,7 @@
     const wrapper = document.createElement('div');
     wrapper.className = 'x-mp4-action-item';
     wrapper.dataset.xMp4Action = '1';
+    wrapper.dataset.xMp4ActionOwner = '1';
     wrapper.dataset.xMp4CurrentAction = '1';
     return wrapper;
   }
@@ -382,9 +398,14 @@
       const name = buildFilename(result.ref, result.text, result.authorName,
         result.authorHandle, item.extension, item.index, result.total);
       try {
+        const downloadUrl = new URL(item.url);
+        // URL fragments stay in Chrome and are not sent to the media server.
+        // The optional Chrome filename helper can use this if another extension overrides name.
+        downloadUrl.hash = 'xdl-filename=' + encodeURIComponent(name);
         GM_download({
-          url: item.url,
+          url: downloadUrl.href,
           name,
+          mode: 'browser',
           saveAs: false,
           conflictAction: 'uniquify',
           onerror({ error } = {}) {
@@ -422,8 +443,7 @@
     return null;
   }
 
-  function addButtons(article) {
-    const ref = getPostReference(article);
+  function addButtons(article, ref = getPostReference(article), bar = findActionBar(article)) {
     const previous = controls.get(article);
     if (previous && previous.id !== ref?.id) {
       previous.copy.remove();
@@ -435,7 +455,6 @@
     }
     if (!ref) return;
     article.dataset.xMp4Current = '1';
-    const bar = findActionBar(article);
     const current = controls.get(article);
     if (current) {
       const target = bar || current.fallback;
@@ -451,6 +470,7 @@
     }
     const fallback = document.createElement('div');
     fallback.dataset.xMp4Fallback = '1';
+    fallback.dataset.xMp4ActionOwner = '1';
     const group = bar || fallback;
     if (bar) bar.dataset.xMp4Group = '1';
     else article.appendChild(fallback);
@@ -570,29 +590,107 @@
     return failures.map(item => '第 ' + (item.index + 1) + ' 项：' + item.message).join('\n');
   }
 
-  function scan(root) {
-    if (root.matches?.(postSelector)) addButtons(root);
-    root.querySelectorAll?.(postSelector).forEach(addButtons);
+  function parentPost(article) {
+    return article.parentElement?.closest(postSelector);
   }
 
-  scan(document);
+  function treeRoot(article) {
+    let parent;
+    while ((parent = parentPost(article))) article = parent;
+    return article;
+  }
+
+  function reconcileTree(root) {
+    const facts = [root, ...root.querySelectorAll(postSelector)]
+      .map(article => {
+        const quoted = article.closest(quoteSelector);
+        return {
+          article, ref: quoted ? null : getPostReference(article),
+          bar: quoted ? null : findActionBar(article)
+        };
+      });
+    const entries = new Map(facts.map(fact => [fact.article, fact]));
+    const owners = new Set();
+
+    for (const fact of facts) {
+      if (!fact.ref) continue;
+      let owner = fact;
+      for (let parent = parentPost(fact.article); parent; parent = parentPost(parent)) {
+        const ancestor = entries.get(parent);
+        if (!ancestor?.ref) continue;
+        if (ancestor.ref.id !== fact.ref.id) break;
+        owner = ancestor;
+      }
+      owners.add(owner);
+      fact.owner = owner;
+    }
+
+    // X can put the permalink and engagement controls in different wrappers of one card.
+    // Use an unidentified wrapper's bar only when it has a single unambiguous owner.
+    function ownerOfBar(fact) {
+      if (fact.owner) return fact.owner;
+      const descendants = new Set(facts.filter(item => item.owner &&
+        fact.article.contains(item.article)).map(item => item.owner));
+      if (descendants.size) return descendants.size === 1 ? [...descendants][0] : null;
+      for (let parent = parentPost(fact.article); parent; parent = parentPost(parent)) {
+        const owner = entries.get(parent)?.owner;
+        if (owner) return owner;
+      }
+      return null;
+    }
+
+    if (owners.size) root.dataset.xMp4PostTree = '1';
+    else delete root.dataset.xMp4PostTree;
+    // Remove stale owners before moving or creating controls, so a recycled card has
+    // no leftover markers and the selected native bar's layout does not get reset.
+    for (const fact of facts) {
+      if (!owners.has(fact)) addButtons(fact.article, null, null);
+    }
+    const nativeBars = new Map();
+    for (const fact of facts) {
+      if (!fact.bar) continue;
+      const owner = ownerOfBar(fact);
+      if (!owner) continue;
+      const current = nativeBars.get(owner);
+      // Prefer a bar from the same explicit permalink scope over inferred wrappers.
+      if (!current || (fact.owner && !current.owner)) nativeBars.set(owner, fact);
+    }
+    for (const owner of owners) {
+      addButtons(owner.article, owner.ref, nativeBars.get(owner)?.bar || null);
+    }
+  }
+
+  function scansUnder(node, changed) {
+    if (node.matches?.(postSelector)) changed.add(treeRoot(node));
+    node.querySelectorAll?.(postSelector).forEach(post => changed.add(treeRoot(post)));
+  }
+
+  const initial = new Set();
+  scansUnder(document, initial);
+  initial.forEach(reconcileTree);
   new MutationObserver(records => {
     const changed = new Set();
     for (const record of records) {
       if (record.target.closest?.('[data-x-mp4-action]')) continue;
       const article = record.target.closest?.(postSelector);
-      if (article) changed.add(article);
+      if (article) changed.add(treeRoot(article));
+      if (record.type === 'attributes') {
+        if (record.attributeName === 'role' && controls.has(record.target) && !record.target.matches(postSelector)) {
+          addButtons(record.target, null, null);
+          delete record.target.dataset.xMp4PostTree;
+        }
+        scansUnder(record.target, changed);
+      }
       for (const node of record.addedNodes) {
         if (node.nodeType !== Node.ELEMENT_NODE || node.hasAttribute('data-x-mp4-action')) continue;
-        if (node.matches(postSelector)) changed.add(node);
-        node.querySelectorAll(postSelector).forEach(post => changed.add(post));
+        scansUnder(node, changed);
       }
     }
-    for (const article of changed) {
-      if (article.isConnected) addButtons(article);
+    for (const root of changed) {
+      if (root.isConnected) reconcileTree(root);
     }
   }).observe(document.body, {
     childList: true, subtree: true, attributes: true,
-    attributeFilter: ['href', 'data-engagement-action', 'data-testid', 'role']
+    attributeFilter: ['href', 'data-engagement-action', 'data-testid', 'role', 'aria-label']
   });
 })();

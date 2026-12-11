@@ -1,0 +1,103 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>X downloader DOM regression</title>
+<main id="feed"></main>
+<script>
+const feed = document.querySelector('#feed');
+function link(handle, id) {
+  return '<a href="https://x.com/' + handle + '/status/' + id + '"><time>now</time></a>';
+}
+function nativeBar() {
+  const bar = document.createElement('div');
+  bar.setAttribute('role', 'group');
+  bar.innerHTML = '<button data-testid="reply">Reply</button><button data-testid="like">Like</button>';
+  return bar;
+}
+function card(tag, handle, id) {
+  const node = document.createElement(tag);
+  if (tag !== 'article') node.setAttribute('role', 'article');
+  if (id) node.innerHTML = link(handle, id);
+  return node;
+}
+const home = card('article','boji9966','1828432506695360940');
+const homeInner = card('div','boji9966','1828432506695360940');
+home.append(homeInner);
+const discover = card('div','laiseesee','2127975463402529196');
+const discoverInner = card('article');
+discover.append(discoverInner);
+const discoverBar = nativeBar();
+discoverInner.append(discoverBar);
+const detail = card('article','post','3141');
+const detailBar = nativeBar();
+detail.append(detailBar);
+const quoted = card('article','quoted','123');
+const quotation = document.createElement('blockquote');
+quotation.append(quoted);
+quoted.append(nativeBar());
+detail.append(quotation);
+feed.append(home, discover, detail);
+</script>
+<script src="x-twitter-mp4-downloader.user.js"></script>
+<script src="x-twitter-mp4-downloader.user.js"></script>
+<script>
+const authored = '.x-mp4-action-item[data-x-mp4-action-owner]';
+const fallback = '[data-x-mp4-fallback][data-x-mp4-action-owner]';
+function assert(condition, reason) {
+  if (!condition) throw new Error(reason);
+}
+function pair(node, where, label) {
+  const all = [...node.querySelectorAll(authored)];
+  assert(all.length === 2 && all.every(item => item.parentElement === where), label + ': expected exactly one pair');
+}
+function step() { return new Promise(resolve => setTimeout(resolve, 0)); }
+(async () => {
+  assert(document.querySelectorAll('#x-mp4-downloader-style').length === 1, 'double execution');
+  pair(home, home.querySelector(fallback), 'Home with nested duplicate and no native bar');
+  pair(discover, discoverBar, 'Discover with split article scopes');
+  pair(detail, detailBar, 'Detail with quoted article');
+
+  const copy = home.querySelector(authored);
+  const homeBar = nativeBar();
+  homeInner.append(homeBar);
+  await step();
+  pair(home, homeBar, 'Home migration to inner native bar');
+  assert(home.querySelector(authored) === copy, 'should move existing buttons');
+  assert(!home.querySelector(fallback), 'should delete empty fallback after migration');
+
+  const legacyRow = document.createElement('div');
+  legacyRow.dataset.xMp4Fallback = '1';
+  legacyRow.innerHTML = '<div class="x-mp4-action-item" data-x-mp4-current-action="1">old copy</div>';
+  home.append(legacyRow);
+  assert(getComputedStyle(legacyRow).display === 'none', 'legacy fallback visually suppressed');
+
+  const replacement = nativeBar();
+  discoverBar.replaceWith(replacement);
+  await step();
+  pair(discover, replacement, 'Discover native bar replaced');
+  assert(!discover.querySelector(fallback), 'Discover has no fallback after replacement');
+
+  detailBar.remove();
+  await step();
+  pair(detail, detail.querySelector(fallback), 'Detail redraw temporarily without native bar');
+  const newDetailBar = nativeBar();
+  detail.prepend(newDetailBar);
+  await step();
+  pair(detail, newDetailBar, 'Detail restored native bar');
+
+  home.replaceChildren();
+  home.innerHTML = link('next','456');
+  const nextBar = nativeBar();
+  home.append(nextBar);
+  await step();
+  pair(home, nextBar, 'Home reuses card for another status');
+  assert(home.querySelector(authored) !== copy, 'recycled card must not use old post handler');
+
+  const newDetail = card('article','post','3141');
+  const newDetailNative = nativeBar();
+  newDetail.append(newDetailNative);
+  detail.replaceWith(newDetail);
+  await step();
+  pair(newDetail, newDetailNative, 'Whole detail card replaced');
+  document.body.dataset.testResult = 'PASS';
+})().catch(error => { document.body.dataset.testResult = 'FAIL: ' + error.message; });
+</script>
