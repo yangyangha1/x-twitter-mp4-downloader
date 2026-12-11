@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         X/Twitter MP4 direct links + download
 // @namespace    local.codex
-// @version      1.7.2
+// @version      1.7.3
 // @updateURL    https://raw.githubusercontent.com/yangyangha1/x-twitter-mp4-downloader/main/x-twitter-mp4-downloader.user.js
 // @downloadURL  https://raw.githubusercontent.com/yangyangha1/x-twitter-mp4-downloader/main/x-twitter-mp4-downloader.user.js
 // @description  Copy all media links or download all videos and images from X/Twitter posts.
@@ -337,7 +337,9 @@
   }
 
   function addButtons(article) {
-    const group = article.querySelector('[role="group"]');
+    const group = [...article.querySelectorAll('[role="group"]')].find(candidate =>
+      candidate.closest(postSelector) === article &&
+      candidate.querySelector('[data-engagement-action="share"], [data-testid="reply"]'));
     if (!group || group.dataset.xMp4Installed === '1' || !getPostReference(article)) return;
 
     group.dataset.xMp4Installed = '1';

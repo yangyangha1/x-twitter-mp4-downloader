@@ -1,6 +1,6 @@
 # X/Twitter MP4 Downloader
 
-Tampermonkey userscript for X/Twitter posts with videos or images. It adds a copy-link button and a download button to each post's action bar. Current version: **1.7.2**.
+Tampermonkey userscript for X/Twitter posts with videos or images. It adds a copy-link button and a download button to each post's action bar. Current version: **1.7.3**.
 
 ## Features
 

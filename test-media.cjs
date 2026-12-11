@@ -69,22 +69,28 @@ const { collectMedia, buildFilename, downloadAllMedia, addButtons, scan } = cont
   assert.equal(new Set(attempted).size, 4);
 
   const group = element();
-  const article = { querySelector: () => group };
+  const article = {};
+  group.closest = () => article;
+  group.querySelector = selector => selector.includes('[data-testid="reply"]') ? {} : null;
   const link = { href: 'https://x.com/user/status/123', closest: () => article, querySelector: () => ({}) };
-  article.querySelectorAll = () => [link];
+  article.querySelectorAll = selector => selector === '[role="group"]' ? [group] : [link];
   addButtons(article);
   const newGroup = element();
-  const newArticle = { querySelector: () => newGroup };
+  const playerGroup = element();
+  const newArticle = {};
+  playerGroup.closest = newGroup.closest = () => newArticle;
+  playerGroup.querySelector = () => null;
+  newGroup.querySelector = selector => selector.includes('[data-engagement-action="share"]') ? {} : null;
   const plainLink = { href: 'https://x.com/user/status/123', closest: () => newArticle, querySelector: () => null };
   const analytics = { ...plainLink, href: plainLink.href + '/analytics' };
-  newArticle.querySelectorAll = () => [analytics, plainLink];
-  const unrelatedGroup = element();
-  const unrelatedArticle = { querySelector: () => unrelatedGroup, querySelectorAll: () => [] };
+  newArticle.querySelectorAll = selector => selector === '[role="group"]'
+    ? [playerGroup, newGroup] : [analytics, plainLink];
+  const unrelatedArticle = { querySelectorAll: () => [newGroup] };
   const root = { querySelectorAll: selector => selector === 'article' ? [newArticle, unrelatedArticle] : [] };
   scan(root);
   scan(root);
   assert.equal(newGroup.children.length, 2);
-  assert.equal(unrelatedGroup.children.length, 0);
+  assert.equal(playerGroup.children.length, 0);
   const copy = group.children[0].children[0];
   const click = { preventDefault() {}, stopPropagation() {} };
   await copy.events.click(click);
