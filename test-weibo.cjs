@@ -1,0 +1,106 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+
+const requests = [], downloads = [];
+const id = 'AbC123xy';
+const ref = { site: 'weibo', id, handle: '1234567890' };
+const author = { idstr: '9876543210', screen_name: '测试作者' };
+const image = 'https://wx1.sinaimg.cn/large/one.jpg';
+const motion = 'https://us.sinaimg.cn/livephoto/motion.mov';
+const video = 'https://f.video.weibocdn.com/example/one.mp4?token=one';
+const streaming = 'https://f.video.weibocdn.com/example/only.m3u8';
+const photo = { largest: { url: image }, video: motion };
+const playback = { playback_list: [
+  { play_info: { url: streaming } }, { play_info: { url: video } }
+] };
+const sample = { mblogid: id, idstr: '4189191225395228', user: author, text_raw: '测试正文',
+  pic_infos: { a: photo },
+  mix_media_info: { items: [
+    { type: 'pic', data: photo },
+    { type: 'video', data: { media_info: playback } },
+    { type: 'pic', data: { largest: { url: image } } }
+  ] } };
+let response = sample;
+let status = 200;
+let invalidJson = false;
+
+const context = vm.createContext({
+  TextEncoder, URL, AbortSignal,
+  location: { hostname: 'weibo.com', origin: 'https://weibo.com' },
+  document: {
+    getElementById: () => null, createElement: () => ({}), head: { appendChild() {} }
+  },
+  async fetch(url, options) {
+    requests.push(url);
+    assert.equal(options.credentials, 'same-origin');
+    assert.equal(options.redirect, 'error');
+    assert.equal(options.headers.Cookie, undefined);
+    return { ok: status === 200, status,
+      json: async () => { if (invalidJson) throw new SyntaxError('HTML'); return response; } };
+  },
+  GM_info: { downloadMode: 'browser' },
+  GM_download(request) { downloads.push(request); },
+  GM_xmlhttpRequest() { assert.fail('Weibo should not use a third-party resolver'); }
+});
+const source = fs.readFileSync(__dirname + '/x-twitter-mp4-downloader.user.js', 'utf8');
+vm.runInContext(source.replace('  const initial = new Set();',
+  '  globalThis.api = { getWeiboReference, collectWeiboMedia, fetchWeiboMedia, resolveMedia, submitDownloads }; return;'), context);
+const { getWeiboReference, collectWeiboMedia, fetchWeiboMedia, resolveMedia, submitDownloads } = context.api;
+const names = r => Array.from(r.media, x => [x.url, x.extension, x.index]);
+
+(async () => {
+  const article = {
+    querySelectorAll: () => [
+      { getAttribute: () => '/1234567890/AbC123xy', closest: selector => selector === 'article' ? article : null },
+      { getAttribute: () => '/u/1234567890', closest: selector => selector === 'article' ? article : null }
+    ]
+  };
+  assert.equal(getWeiboReference(article).id, id);
+  assert.equal(requests.length, 0);
+  assert.deepEqual(names(collectWeiboMedia(sample)), [[image, '.jpg', 0], [motion, '.mov', 1], [video, '.mp4', 2]]);
+  const ordered = collectWeiboMedia({ pic_ids: ['b', 'a'], pic_infos: {
+    a: photo, b: { large: { url: '//wx1.sinaimg.cn/large/two.png' } }
+  } });
+  assert.equal(ordered.media[0].extension, '.png');
+  assert.equal(ordered.total, 3);
+  const videoOnly = collectWeiboMedia({ page_info: { type: 'video', media_info: playback } });
+  assert.deepEqual(names(videoOnly), [[video, '.mp4', 0]]);
+  const extless = collectWeiboMedia({ page_info: { type: 'video', media_info: {
+    playback_list: [{ play_info: { url: 'https://f.video.weibocdn.com/file/abc?sign=1', mime: 'video/mp4' } }]
+  } } });
+  assert.equal(extless.media[0].extension, '.mp4');
+  assert.equal(collectWeiboMedia({ page_info: { type: 'video', media_info: { stream_url: streaming } } }).failures.length, 1);
+  assert.equal(collectWeiboMedia({ pic_infos: { a: { url: 'https://sinaimg.cn.evil.invalid/large/file.jpg' } } }).media.length, 0);
+  assert.equal(collectWeiboMedia({ pic_infos: { a: { url: 'blob:https://wx1.sinaimg.cn/abc' } } }).media.length, 0);
+
+  const [copy, result] = await Promise.all([resolveMedia(ref), resolveMedia(ref)]);
+  assert.equal(copy, result);
+  assert.deepEqual(requests, ['https://weibo.com/ajax/statuses/show?id=' + id]);
+  assert.equal(result.authorHandle, '9876543210');
+  assert.equal(result.text, '测试正文');
+  const completed = [];
+  assert.equal(submitDownloads(result, null, assert.fail, index => completed.push(index)).length, 0);
+  assert.deepEqual(downloads.map(x => x.name), [
+    '测试作者@9876543210-测试正文-1.jpg', '测试作者@9876543210-测试正文-2.mov',
+    '测试作者@9876543210-测试正文-3.mp4'
+  ]);
+  assert.deepEqual(downloads.map(x => x.url), [image, motion, video]);
+  for (const request of downloads) {
+    assert.equal(request.mode, 'browser');
+    assert.equal(request.onprogress, undefined);
+    request.onload();
+  }
+  assert.deepEqual(completed, [0, 1, 2]);
+
+  response = { mblogid: id, retweeted_status: { ...sample, mblogid: 'Other123', user: { ...author, screen_name: '原作者' } } };
+  assert.equal((await fetchWeiboMedia(ref)).authorName, '原作者');
+  response = { mblogid: 'Another' };
+  await assert.rejects(fetchWeiboMedia(ref), /未返回对应帖子/);
+  invalidJson = true;
+  await assert.rejects(fetchWeiboMedia(ref), /未返回帖子数据/);
+  invalidJson = false;
+  status = 403;
+  await assert.rejects(fetchWeiboMedia(ref), /HTTP 403/);
+  console.log('PASS: Weibo photos, live photo, video, mixed order, repost, scope, direct browser handoff');
+})().catch(error => { console.error(error); process.exitCode = 1; });

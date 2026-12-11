@@ -1,12 +1,14 @@
 // ==UserScript==
 // @name         X/Twitter MP4 direct links + download
 // @namespace    local.codex
-// @version      1.8.3
+// @version      1.9.0
 // @updateURL    https://raw.githubusercontent.com/yangyangha1/x-twitter-mp4-downloader/main/x-twitter-mp4-downloader.user.js
 // @downloadURL  https://raw.githubusercontent.com/yangyangha1/x-twitter-mp4-downloader/main/x-twitter-mp4-downloader.user.js
-// @description  Copy all media links or download all videos and images from X/Twitter posts.
+// @description  Copy media links or download images and videos from X/Twitter and Weibo posts.
 // @match        https://x.com/*
 // @match        https://twitter.com/*
+// @match        https://weibo.com/*
+// @match        https://www.weibo.com/*
 // @grant        GM_xmlhttpRequest
 // @grant        GM_setClipboard
 // @grant        GM_download
@@ -15,14 +17,18 @@
 // @connect      cdn.syndication.twimg.com
 // @connect      video.twimg.com
 // @connect      pbs.twimg.com
+// @connect      sinaimg.cn
+// @connect      weibocdn.com
 // @run-at       document-idle
 // ==/UserScript==
 
 (() => {
   'use strict';
 
-  const postSelector = 'article, [role="article"]';
-  const quoteSelector = '[data-testid="quoteTweet"], blockquote';
+  const weiboPage = /^(?:www\.)?weibo\.com$/i.test(location.hostname || '');
+  const postSelector = weiboPage ? 'article' : 'article, [role="article"]';
+  const quoteSelector = weiboPage ? 'blockquote, [class*="retweeted_"], [class*="retweet_"]' :
+    '[data-testid="quoteTweet"], blockquote';
   const mediaCache = new Map();
   const pending = new Map();
   const controls = new WeakMap();
@@ -352,22 +358,195 @@
   }
 
   async function resolveMedia(ref, refresh = false) {
-    const cached = mediaCache.get(ref.id);
+    const cacheKey = (ref.site || 'x') + ':' + ref.id;
+    const cached = mediaCache.get(cacheKey);
     if (!refresh && cached && cached.expires > Date.now()) return cached.result;
-    if (pending.has(ref.id)) return pending.get(ref.id);
-    mediaCache.delete(ref.id);
-    const request = fetchMedia(ref);
-    pending.set(ref.id, request);
+    if (pending.has(cacheKey)) return pending.get(cacheKey);
+    mediaCache.delete(cacheKey);
+    const request = ref.site === 'weibo' ? fetchWeiboMedia(ref) : fetchMedia(ref);
+    pending.set(cacheKey, request);
     try {
       const result = await request;
       if (!result.failures.length) {
         if (mediaCache.size >= 100) mediaCache.delete(mediaCache.keys().next().value);
-        mediaCache.set(ref.id, { result, expires: Date.now() + 300000 });
+        mediaCache.set(cacheKey, { result, expires: Date.now() + 300000 });
       }
       return result;
     } finally {
-      pending.delete(ref.id);
+      pending.delete(cacheKey);
     }
+  }
+
+  // Weibo's own post response supplies the same original image and playback data
+  // used by its web UI. Resolve only the clicked post; do not fetch feed pages.
+  function getWeiboReference(article) {
+    const candidates = new Map();
+    for (const link of article.querySelectorAll('header a[href]')) {
+      if (link.closest(postSelector) !== article || link.closest(quoteSelector)) continue;
+      let url;
+      try { url = new URL(link.getAttribute('href'), location.origin); } catch { continue; }
+      if (url.protocol !== 'https:' || !/^(?:www\.)?weibo\.com$/i.test(url.hostname)) continue;
+      const match = url.pathname.match(/^\/(detail|\d{4,24})\/([A-Za-z0-9]{5,24})\/?$/);
+      if (!match) continue;
+      const [, uid, id] = match;
+      candidates.set(id, { site: 'weibo', id, handle: uid === 'detail' ? '' : uid });
+    }
+    return candidates.size === 1 ? candidates.values().next().value : null;
+  }
+
+  function getWeiboActionBar(article) {
+    for (const footer of article.querySelectorAll('footer')) {
+      if (footer.closest(postSelector) !== article || footer.closest(quoteSelector)) continue;
+      // New Weibo uses build-specific class suffixes; avoid depending on them.
+      for (const button of footer.querySelectorAll('button[class*="toolbar_"], [role="button"][class*="toolbar_"]')) {
+        const item = button.closest('[class*="toolbar_item"], .woo-box-item-flex');
+        if (item?.parentElement && footer.contains(item.parentElement)) return item.parentElement;
+      }
+      return footer.querySelector('[role="toolbar"], [class*="toolbar_wrap"], [class*="toolbar_"] .woo-box-flex') || footer;
+    }
+    return null;
+  }
+
+  function hasWeiboMedia(article) {
+    return [...article.querySelectorAll('video, [class*="video-wrap"], [class*="video_wrap"], img')]
+      .some(element => {
+        if (element.closest(postSelector) !== article || element.closest('header, footer')) return false;
+        if (element.tagName !== 'IMG') return true;
+        if (element.matches('.woo-picture-img, [class*="focusImg"], [class*="picture-viewer_pic"]')) return true;
+        const url = element.currentSrc || element.getAttribute('src') || '';
+        return /(?:^|\/)(?:large|orj\d+|mw\d+|bmiddle|thumbnail|small)\//i.test(url)
+          && /(?:^|\.)sinaimg\.cn\//i.test(url);
+      });
+  }
+
+  function weiboMediaUrl(value) {
+    if (typeof value !== 'string' || !/^(?:https?:)?\/\//i.test(value.trim())) return null;
+    try {
+      const url = new URL(value.trim().replace(/^http:\/\//i, 'https://'), 'https://weibo.com');
+      if (url.protocol !== 'https:' || url.port || url.username || url.password ||
+          !/(^|\.)(sinaimg\.cn|weibocdn\.com)$/i.test(url.hostname)) return null;
+      url.hash = '';
+      return url;
+    } catch {
+      return null;
+    }
+  }
+
+  function weiboFile(value, kind, mediaType = '') {
+    const url = weiboMediaUrl(value);
+    if (!url) return null;
+    const path = url.pathname;
+    const suffix = path.match(/\.([a-z0-9]{2,5})$/i)?.[1]?.toLowerCase();
+    if (kind === 'video') {
+      if (/\.(?:m3u8|mpd|ts|m4s)$/i.test(path)) return null;
+      const type = String(mediaType).toLowerCase();
+      const extension = /^(?:mp4|mov|webm|m4v)$/.test(suffix || '') ? suffix :
+        (!suffix && /^(?:video\/)?(?:mp4|webm)$/.test(type) ? type.split('/').pop() : null);
+      return extension ? { url: url.href, extension: '.' + extension } : null;
+    }
+    return /^(?:jpg|jpeg|png|gif|webp|avif)$/.test(suffix || '') ?
+      { url: url.href, extension: '.' + suffix } : null;
+  }
+
+  function weiboVideo(media) {
+    if (typeof media === 'string') return weiboFile(media, 'video');
+    if (!media || typeof media !== 'object') return null;
+    const choices = Array.isArray(media.playback_list) ? media.playback_list : [];
+    for (const item of choices) {
+      const info = item?.play_info || item;
+      const file = weiboFile(info?.url, 'video', info?.mime || info?.mime_type || info?.format || info?.type);
+      if (file) return file;
+    }
+    for (const key of ['mp4_1080p_mp4', 'mp4_720p_mp4', 'mp4_hd_url', 'stream_url_hd', 'mp4_sd_url', 'stream_url', 'url']) {
+      const file = weiboFile(media[key], 'video', key.startsWith('mp4_') ? 'mp4' : media.mime_type);
+      if (file) return file;
+    }
+    return null;
+  }
+
+  function weiboPhoto(pic) {
+    if (!pic || typeof pic !== 'object') return null;
+    for (const key of ['largest', 'original', 'large', 'bmiddle', 'thumbnail', 'url']) {
+      const value = pic[key];
+      const file = weiboFile(typeof value === 'string' ? value : value?.url, 'image');
+      if (file) return file;
+    }
+    return null;
+  }
+
+  function collectWeiboMedia(post) {
+    const media = [], failures = [], seen = new Set();
+    let total = 0;
+    function add(file, message) {
+      if (file && seen.has(file.url)) return;
+      const index = total++;
+      if (!file) {
+        failures.push({ index, message });
+        return;
+      }
+      seen.add(file.url);
+      media.push({ ...file, index });
+    }
+    function addPhoto(pic) {
+      add(weiboPhoto(pic), '没有可用图片直链');
+      if (pic?.video) add(weiboVideo(pic.video), '没有可用实况视频直链');
+    }
+    const mixed = post.mix_media_info?.items;
+    if (Array.isArray(mixed) && mixed.length) {
+      for (const entry of mixed) {
+        if (entry?.type === 'video') add(weiboVideo(entry.data?.media_info || entry.data), '没有可直接下载的视频');
+        else if (entry?.type === 'pic' || entry?.type === 'image') addPhoto(entry.data?.pic_info || entry.data);
+      }
+      // Mixed items are ordered and may repeat the entries in pic_infos.
+      if (total) return { media, failures, total };
+    }
+    const pictures = post.pic_infos && typeof post.pic_infos === 'object' ? post.pic_infos : {};
+    const ordered = Array.isArray(post.pic_ids) ? post.pic_ids.filter(id => Object.prototype.hasOwnProperty.call(pictures, id)) : [];
+    const ids = [...new Set([...ordered, ...Object.keys(pictures)])];
+    for (const id of ids) addPhoto(pictures[id]);
+    if (!ids.length && Array.isArray(post.pics)) for (const picture of post.pics) addPhoto(picture);
+    const video = post.page_info?.media_info;
+    if (video && (post.page_info.type === 'video' ||
+        video.playback_list || video.stream_url || video.stream_url_hd ||
+        video.mp4_hd_url || video.mp4_sd_url || video.mp4_1080p_mp4 || video.mp4_720p_mp4)) {
+      add(weiboVideo(video), '没有可直接下载的视频（不支持分片流）');
+    }
+    return { media, failures, total };
+  }
+
+  function weiboPostMatches(post, id) {
+    return [post?.mblogid, post?.bid, post?.mid, post?.idstr, post?.id]
+      .some(value => value !== undefined && value !== null && String(value) === id);
+  }
+
+  async function fetchWeiboMedia(ref) {
+    const url = new URL('/ajax/statuses/show', location.origin);
+    url.searchParams.set('id', ref.id);
+    // Keep existing Weibo login cookies on Weibo itself. No account credentials
+    // are read by this code or sent to a third-party resolver.
+    const response = await fetch(url.href, {
+      credentials: 'same-origin', redirect: 'error',
+      headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(8000)
+    });
+    if (!response.ok) throw new Error('微博未能返回此帖（HTTP ' + response.status + '），请确认在网页上能打开这条微博');
+    let outer;
+    try { outer = await response.json(); } catch {
+      throw new Error('微博未返回帖子数据，请确认已登录且能打开这条微博');
+    }
+    if (!weiboPostMatches(outer, ref.id)) throw new Error('微博未返回对应帖子，请确认帖子仍可访问');
+    const post = outer.retweeted_status && typeof outer.retweeted_status === 'object' ? outer.retweeted_status : outer;
+    const result = collectWeiboMedia(post);
+    if (!result.media.length) throw new Error(result.failures[0]?.message || '没有找到可下载的原图或视频直链');
+    const fallbackText = String(post.text || '').replace(/<[^>]*>/g, ' ');
+    // A textarea decodes HTML entities without interpreting the string as page markup.
+    const text = document.createElement('textarea');
+    text.innerHTML = fallbackText;
+    const author = post.user || {};
+    return { ...result, ref,
+      text: post.text_raw || text.value || '',
+      authorName: author.screen_name || '',
+      authorHandle: String(author.idstr || author.id || ref.handle || '')
+    };
   }
 
   function createSvgIcon(pathData, size = 18) {
@@ -417,7 +596,7 @@
         const downloadUrl = new URL(item.url);
         // URL fragments stay in Chrome and are not sent to the media server.
         // The optional Chrome filename helper can use this if another extension overrides name.
-        downloadUrl.hash = 'xdl-filename=' + encodeURIComponent(name);
+        if (result.ref.site !== 'weibo') downloadUrl.hash = 'xdl-filename=' + encodeURIComponent(name);
         GM_download({
           url: downloadUrl.href,
           name,
@@ -478,7 +657,7 @@
       if (current.group !== target) delete current.group.dataset.xMp4Group;
       if (bar) current.fallback.remove();
       else if (target.parentElement !== article) article.appendChild(target);
-      if (bar) bar.dataset.xMp4Group = '1';
+      if (bar && ref.site !== 'weibo') bar.dataset.xMp4Group = '1';
       if (current.copy.parentElement !== target || current.download.parentElement !== target) {
         target.append(current.copy, current.download);
       }
@@ -489,8 +668,9 @@
     fallback.dataset.xMp4Fallback = '1';
     fallback.dataset.xMp4ActionOwner = '1';
     const group = bar || fallback;
-    if (bar) bar.dataset.xMp4Group = '1';
-    else article.appendChild(fallback);
+    if (bar) {
+      if (ref.site !== 'weibo') bar.dataset.xMp4Group = '1';
+    } else article.appendChild(fallback);
 
     const copyWrapper = createActionItem();
     const copyButton = document.createElement('button');
@@ -638,9 +818,11 @@
     const facts = [root, ...root.querySelectorAll(postSelector)]
       .map(article => {
         const quoted = article.closest(quoteSelector);
+        const ref = quoted ? null : weiboPage ?
+          (hasWeiboMedia(article) ? getWeiboReference(article) : null) : getPostReference(article);
         return {
-          article, ref: quoted ? null : getPostReference(article),
-          bar: quoted ? null : findActionBar(article)
+          article, ref,
+          bar: quoted ? null : weiboPage ? getWeiboActionBar(article) : findActionBar(article)
         };
       });
     const entries = new Map(facts.map(fact => [fact.article, fact]));
@@ -725,6 +907,7 @@
     }
   }).observe(document.body, {
     childList: true, subtree: true, attributes: true,
-    attributeFilter: ['href', 'data-engagement-action', 'data-testid', 'role', 'aria-label']
+    attributeFilter: weiboPage ? ['href', 'src', 'class'] :
+      ['href', 'data-engagement-action', 'data-testid', 'role', 'aria-label']
   });
 })();
