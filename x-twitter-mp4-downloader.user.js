@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         X/Twitter MP4 direct links + download
 // @namespace    local.codex
-// @version      1.10.2
+// @version      1.10.3
 // @updateURL    https://raw.githubusercontent.com/yangyangha1/x-twitter-mp4-downloader/main/x-twitter-mp4-downloader.user.js
 // @downloadURL  https://raw.githubusercontent.com/yangyangha1/x-twitter-mp4-downloader/main/x-twitter-mp4-downloader.user.js
 // @description  Copy media links or download images and videos from X/Twitter, Weibo and Instagram posts.
@@ -481,30 +481,31 @@
       { url: url.href, extension: '.' + suffix } : null;
   }
 
+  function mediaWithVariants(candidates) {
+    const files = [...new Map(candidates.filter(Boolean).map(item => [item.url, item])).values()];
+    return files.length ? { ...files[0], variants: files.slice(1, 5) } : null;
+  }
+
   function weiboVideo(media) {
     if (typeof media === 'string') return weiboFile(media, 'video');
     if (!media || typeof media !== 'object') return null;
     const choices = Array.isArray(media.playback_list) ? media.playback_list : [];
-    for (const item of choices) {
+    const files = choices.map(item => {
       const info = item?.play_info || item;
-      const file = weiboFile(info?.url, 'video', info?.mime || info?.mime_type || info?.format || info?.type);
-      if (file) return file;
-    }
+      return weiboFile(info?.url, 'video', info?.mime || info?.mime_type || info?.format || info?.type);
+    });
     for (const key of ['mp4_1080p_mp4', 'mp4_720p_mp4', 'mp4_hd_url', 'stream_url_hd', 'mp4_sd_url', 'stream_url', 'url']) {
-      const file = weiboFile(media[key], 'video', key.startsWith('mp4_') ? 'mp4' : media.mime_type);
-      if (file) return file;
+      files.push(weiboFile(media[key], 'video', key.startsWith('mp4_') ? 'mp4' : media.mime_type));
     }
-    return null;
+    return mediaWithVariants(files);
   }
 
   function weiboPhoto(pic) {
     if (!pic || typeof pic !== 'object') return null;
-    for (const key of ['largest', 'original', 'large', 'bmiddle', 'thumbnail', 'url']) {
+    return mediaWithVariants(['largest', 'original', 'large', 'bmiddle', 'thumbnail', 'url'].map(key => {
       const value = pic[key];
-      const file = weiboFile(typeof value === 'string' ? value : value?.url, 'image');
-      if (file) return file;
-    }
-    return null;
+      return weiboFile(typeof value === 'string' ? value : value?.url, 'image');
+    }));
   }
 
   function collectWeiboMedia(post) {
@@ -698,11 +699,7 @@
     const links = ranked.map(item => item?.url || item?.src);
     if (video) links.push(node?.video_url, node?.contentUrl);
     else links.push(node?.display_url, node?.display_src, typeof node?.image === 'string' ? node.image : node?.image?.url);
-    for (const link of links) {
-      const file = instagramFile(link, video ? 'video' : 'image');
-      if (file) return file;
-    }
-    return null;
+    return mediaWithVariants(links.map(link => instagramFile(link, video ? 'video' : 'image')));
   }
 
   function instagramMatches(node, ref, id) {
@@ -848,6 +845,90 @@
     return expected?.includes(mime) === true;
   }
 
+  function matchesExternalSignature(bytes, extension) {
+    if (bytes.length < 12) return false;
+    const tag = (lo, hi) => String.fromCharCode(...bytes.subarray(lo, hi));
+    switch (extension) {
+      case '.mp4': return tag(4, 8) === 'ftyp';
+      case '.jpg': case '.jpeg': return bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255;
+      case '.png': return bytes[0] === 137 && tag(1, 4) === 'PNG';
+      case '.gif': return /^GIF8[79]a$/.test(tag(0, 6));
+      case '.webp': return tag(0, 4) === 'RIFF' && tag(8, 12) === 'WEBP';
+      case '.avif': return tag(4, 8) === 'ftyp' && /^avi[fs]$/.test(tag(8, 12));
+      default: return false;
+    }
+  }
+
+  async function externalStreamMatches(body, extension) {
+    if (!body?.getReader) return false;
+    const reader = body.getReader();
+    const bytes = new Uint8Array(24);
+    let count = 0;
+    try {
+      while (count < 12) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        const part = chunk.value.subarray(0, bytes.length - count);
+        bytes.set(part, count);
+        count += part.length;
+      }
+      return matchesExternalSignature(bytes.subarray(0, count), extension);
+    } finally {
+      // Stop immediately even if a CDN ignored the Range request.
+      try { await reader.cancel(); } catch { /* request already ended */ }
+    }
+  }
+
+  async function verifyExternalLink(item, site) {
+    const allowed = site === 'weibo' ? weiboMediaUrl(item.url) :
+      instagramFile(item.url, item.extension === '.mp4' ? 'video' : 'image');
+    if (!allowed || !/^\.(mp4|jpe?g|png|gif|webp|avif)$/.test(item.extension)) return false;
+    try {
+      const response = await fetch(item.url, {
+        method: 'GET', credentials: 'omit', referrerPolicy: 'no-referrer',
+        redirect: 'error', cache: 'no-store', headers: { Range: 'bytes=0-63' },
+        signal: AbortSignal.timeout(4000)
+      });
+      if (![200, 206].includes(response.status) ||
+          !weiboResponseType(response.headers.get('content-type'), item.extension)) {
+        await response.body?.cancel();
+        return false;
+      }
+      return await externalStreamMatches(response.body, item.extension);
+    } catch (error) {
+      // A CORS or transport error does not establish that the URL fails in an address bar.
+      return error.name === 'TypeError' ? null : false;
+    }
+  }
+
+  async function externalMediaLinks(result, probe = verifyExternalLink) {
+    if (!result.ref.site) return { urls: result.media.map(item => item.url), failures: result.failures, unchecked: 0 };
+    const urls = new Array(result.media.length).fill(null);
+    let next = 0, unchecked = 0;
+    async function worker() {
+      while (next < result.media.length) {
+        const i = next++, item = result.media[i];
+        const candidates = [item, ...(item.variants || [])].slice(0, 5);
+        const primary = await probe(item, result.ref.site);
+        if (primary === true) { urls[i] = item.url; continue; }
+        const alternatives = await Promise.all(candidates.slice(1).map(candidate => probe(candidate, result.ref.site)));
+        const alternate = alternatives.indexOf(true);
+        if (alternate >= 0) { urls[i] = candidates[alternate + 1].url; continue; }
+        // Instagram's CDN may not expose its response to JavaScript, even when
+        // the unmodified signed URL can be opened independently. Keep it,
+        // explicitly unverified, rather than discarding a usable original.
+        if (result.ref.site === 'instagram') {
+          const undetermined = [primary, ...alternatives].indexOf(null);
+          if (undetermined >= 0) { urls[i] = candidates[undetermined].url; unchecked++; }
+        }
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(3, result.media.length) }, worker));
+    const failures = [...result.failures, ...result.media.flatMap((item, i) =>
+      urls[i] ? [] : [{ index: item.index, message: '没有验证到可匿名读取的 MP4／图片地址' }])];
+    return { urls: urls.filter(Boolean), failures, unchecked };
+  }
+
   const fileNameFor = (result, item) => buildFilename(result.ref, result.text, result.authorName,
     result.authorHandle, item.extension, item.index, result.total);
 
@@ -965,6 +1046,8 @@
     }
     if (!ref) return;
     const isWeibo = ref.site === 'weibo';
+    const validateExternal = isWeibo || ref.site === 'instagram';
+    const copyHint = validateExternal ? '复制可外用的媒体直链，每行一个（原站可能让地址失效）' : '复制全部视频和图片链接，每行一个';
     article.dataset.xMp4Current = '1';
     const current = controls.get(article);
     if (current) {
@@ -994,7 +1077,7 @@
     copyButton.type = 'button';
     copyButton.className = 'x-mp4-button';
     copyButton.setAttribute('aria-label', '复制全部媒体链接');
-    copyButton.title = '复制全部视频和图片链接，每行一个';
+    copyButton.title = copyHint;
     const copyIcon = createSvgIcon(
       'M15 8V6.5A2.5 2.5 0 0 0 12.5 4h-6A2.5 2.5 0 0 0 4 6.5v6A2.5 2.5 0 0 0 6.5 15H8 M10.5 8h7A2.5 2.5 0 0 1 20 10.5v7a2.5 2.5 0 0 1-2.5 2.5h-7A2.5 2.5 0 0 1 8 17.5v-7A2.5 2.5 0 0 1 10.5 8z',
       17
@@ -1016,21 +1099,38 @@
       copyLabel.textContent = '解析…';
 
       try {
-        const result = await resolveMedia(ref);
-        const links = result.media.map(item => item.url).join('\r\n');
-        GM_setClipboard(links, 'text');
+        const result = await resolveMedia(ref, validateExternal);
+        if (validateExternal) copyLabel.textContent = '验证…';
+        const exterior = await externalMediaLinks(result);
+        if (!exterior.urls.length) {
+          hasCopied = false;
+          copyButton.classList.remove('x-mp4-copied');
+          copyLabel.textContent = '无可用直链';
+          copyButton.title = '剪贴板未改动。原站限制外链或地址已失效，可用「下载」保存；需外链时请用有权限的文件托管。';
+          copyStatusTimer = setTimeout(() => {
+            if (!copyButton.isConnected) return;
+            copyLabel.textContent = '链接';
+            copyButton.title = copyHint;
+          }, 6000);
+          return;
+        }
+        GM_setClipboard(exterior.urls.join('\r\n'), 'text');
         hasCopied = true;
         copyButton.classList.add('x-mp4-copied');
-        copyLabel.textContent = result.failures.length ? '已复制 ' + result.media.length + '/' + result.total : '已复制';
-        copyButton.title = result.failures.length
-          ? '部分媒体无法解析：' + describeFailures(result.failures) : links;
+        copyLabel.textContent = exterior.failures.length ? '已复制 ' + exterior.urls.length + '/' + result.total :
+          exterior.unchecked ? '已复制原地址' : '已复制';
+        copyButton.title = [
+          exterior.failures.length ? '未复制的媒体：' + describeFailures(exterior.failures) : '',
+          exterior.unchecked ? exterior.unchecked + ' 个原地址无法在当前页验证，请在目标网站试读。' : '',
+          copyHint
+        ].filter(Boolean).join('\n');
       } catch (error) {
         copyLabel.textContent = '重试';
         copyButton.title = error.message;
         copyStatusTimer = setTimeout(() => {
           if (!copyButton.isConnected) return;
           copyLabel.textContent = hasCopied ? '已复制' : '链接';
-          copyButton.title = hasCopied ? '已复制全部媒体链接' : '复制全部媒体链接';
+          copyButton.title = copyHint;
         }, 2500);
       } finally {
         copyButton.disabled = false;
