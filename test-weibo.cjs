@@ -52,8 +52,8 @@ const context = vm.createContext({
 });
 const source = fs.readFileSync(__dirname + '/x-twitter-mp4-downloader.user.js', 'utf8');
 vm.runInContext(source.replace('  const initial = new Set();',
-  '  globalThis.api = { getWeiboReference, getWeiboPermalink, getWeiboActionBar, collectWeiboMedia, fetchWeiboMedia, resolveMedia, submitDownloads, getWeiboBlob }; return;'), context);
-const { getWeiboReference, getWeiboPermalink, getWeiboActionBar, collectWeiboMedia, fetchWeiboMedia, resolveMedia, submitDownloads, getWeiboBlob } = context.api;
+  '  globalThis.api = { getWeiboReference, getWeiboPermalink, getBrokenWeiboLayerTarget, getWeiboActionBar, collectWeiboMedia, fetchWeiboMedia, resolveMedia, submitDownloads, getWeiboBlob }; return;'), context);
+const { getWeiboReference, getWeiboPermalink, getBrokenWeiboLayerTarget, getWeiboActionBar, collectWeiboMedia, fetchWeiboMedia, resolveMedia, submitDownloads, getWeiboBlob } = context.api;
 const names = r => Array.from(r.media, x => [x.url, x.extension, x.index]);
 
 (async () => {
@@ -82,6 +82,23 @@ const names = r => Array.from(r.media, x => [x.url, x.extension, x.index]);
   assert.equal(getWeiboPermalink(getWeiboReference(article)), 'https://weibo.com/detail/AbC123xy');
   assert.equal(getWeiboPermalink({ site: 'weibo', id: 'unsafe/id', handle: '1234567890' }), null);
   assert.equal(getWeiboPermalink({ site: 'instagram', id, handle: '1234567890' }), null);
+  const brokenUrl = 'https://weibo.com/?layerid=5374563152040409';
+  const errorLayer = { textContent: '  抱歉，该昵称目前不存在哦(*^__^*)  ', querySelector: () => null };
+  const overlay = { querySelectorAll: () => [errorLayer] };
+  assert.equal(getBrokenWeiboLayerTarget(brokenUrl, overlay), 'https://weibo.com/detail/5374563152040409');
+  const guestUrl = 'https://weibo.com/newlogin?openLoginLayer=0&url=';
+  assert.equal(getBrokenWeiboLayerTarget(guestUrl + encodeURIComponent(brokenUrl), overlay), 'https://weibo.com/detail/5374563152040409');
+  assert.equal(getBrokenWeiboLayerTarget(guestUrl.replace('=0&', '=1&') + encodeURIComponent(brokenUrl), overlay), null);
+  assert.equal(getBrokenWeiboLayerTarget(guestUrl + 'https://example.invalid/?layerid=5374563152040409', overlay), null);
+  assert.equal(getBrokenWeiboLayerTarget(brokenUrl + '&layerid=5374563152040410', overlay), null);
+  assert.equal(getBrokenWeiboLayerTarget('https://weibo.com/?layerid=notapost', overlay), null);
+  assert.equal(getBrokenWeiboLayerTarget('https://weibo.com/detail/5374563152040409?layerid=5374563152040409', overlay), null);
+  assert.equal(getBrokenWeiboLayerTarget(brokenUrl, { querySelectorAll: () => [] }), null);
+  errorLayer.querySelector = () => article;
+  assert.equal(getBrokenWeiboLayerTarget(brokenUrl, overlay), null);
+  errorLayer.querySelector = () => null;
+  errorLayer.textContent = '登录后查看更多';
+  assert.equal(getBrokenWeiboLayerTarget(brokenUrl, overlay), null);
   // The right-side share lane and the left engagement cluster sit in one
   // outer layout; the userscript belongs inside the actual engagement row.
   const flex = native => ({ matches: () => true, querySelector: () => native });

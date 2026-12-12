@@ -454,6 +454,42 @@
     return 'https://weibo.com/' + owner + '/' + ref.id;
   }
 
+  function getBrokenWeiboLayerTarget(href, doc = document) {
+    let url;
+    try { url = new URL(href); } catch { return null; }
+    if (url.protocol !== 'https:' || !/^(?:www\.)?weibo\.com$/i.test(url.hostname)) return null;
+    // Weibo can render the same failed guest overlay under /newlogin with its
+    // sign-in panel closed. Unwrap only that native same-origin continuation.
+    if (url.pathname === '/newlogin' && url.searchParams.get('openLoginLayer') === '0') {
+      const continuations = url.searchParams.getAll('url');
+      if (continuations.length !== 1) return null;
+      let continuation;
+      try { continuation = new URL(continuations[0]); } catch { return null; }
+      if (continuation.origin !== url.origin) return null;
+      url = continuation;
+    }
+    if (url.pathname !== '/') return null;
+    const ids = url.searchParams.getAll('layerid');
+    if (ids.length !== 1 || !/^\d{15,20}$/.test(ids[0])) return null;
+    const failed = [...doc.querySelectorAll('[class*="_layer_"]')].some(layer =>
+      !layer.querySelector('article') && /^抱歉[，,]\s*该昵称目前不存在哦/.test(layer.textContent.trim()));
+    if (!failed) return null;
+    // A public post may still have a working native detail route despite the
+    // site's user-name error in the old overlay. Never bind it to a feed card.
+    return getWeiboPermalink({ site: 'weibo', id: ids[0] });
+  }
+
+  let recoveringWeiboLayer = false;
+  function recoverWeiboLayer() {
+    if (recoveringWeiboLayer) return true;
+    const target = getBrokenWeiboLayerTarget(location.href);
+    if (!target) return false;
+    recoveringWeiboLayer = true;
+    // Replace this broken history entry so Back cannot reopen a redirect loop.
+    location.replace(target);
+    return true;
+  }
+
   function getWeiboActionBar(article) {
     for (const footer of article.querySelectorAll('footer')) {
       if (footer.closest(postSelector) !== article || footer.closest(quoteSelector)) continue;
@@ -1399,10 +1435,12 @@
   }
 
   const initial = new Set();
+  if (weiboPage && recoverWeiboLayer()) return;
   if (instagramPage) markInstagramDetail();
   scansUnder(document, initial);
   initial.forEach(reconcileTree);
   new MutationObserver(records => {
+    if (weiboPage && recoverWeiboLayer()) return;
     const changed = new Set();
     if (instagramPage && (instagramPermalink(location.href) || document.querySelector('main[data-x-mp4-ig-single]'))) {
       const detail = markInstagramDetail();
