@@ -1,6 +1,6 @@
 # X/Twitter MP4 Downloader
 
-Tampermonkey userscript for X/Twitter, Weibo and Instagram posts with videos or images. It adds a copy-link button and a download button to each post's action bar. Current version: **1.10.0**.
+Tampermonkey userscript for X/Twitter, Weibo and Instagram posts with videos or images. It adds a copy-link button and a download button to each post's action bar. Current version: **1.10.1**.
 
 ## Features
 
@@ -24,7 +24,7 @@ The script includes explicit `@updateURL` and `@downloadURL` links to the GitHub
 ## Weibo
 
 - Go to a media post on desktop Weibo. On click, the script reads the clicked post from Weibo’s own same-origin post endpoint, as the browser’s existing Weibo session permits. It never sends Weibo login credentials to a third-party resolver or fetches the timeline in the background.
-- Downloads original images when available, direct videos, mixed posts and live-photo motion files. For a repost, it uses the quoted post's media and author. No segmented stream assembly, search/mobile page integration, or video cover downloading. Weibo downloads use the same browser-managed flow and filename format, with the numeric account ID after `@`.
+- Downloads original images when available, direct videos, mixed posts and live-photo motion files. For a repost, it uses the quoted post's media and author. No segmented stream assembly, search/mobile page integration, or video cover downloading. Weibo shows native-style text actions (链接 / 下载) in one action-bar slot. After refreshing the signed URLs, it uses Chrome downloads for media that passes a header-only direct check. If the CDN rejects an unreferenced request or offers HTML, click **保存文件** and choose a destination: the original media is streamed directly from the Weibo page to disk using Chrome/Edge's file picker, with no complete file buffer. The numeric account ID follows `@`.
 - This implementation was independently written with reference to the observed behavior of **weibo一键下载 1.0.9** (vacabun): identify the visible post, then read the image and playback data returned by Weibo. It does not reuse the original extension's file-buffering download implementation.
 
 ## Instagram

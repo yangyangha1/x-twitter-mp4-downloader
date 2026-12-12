@@ -24,6 +24,8 @@ const sample = { mblogid: id, idstr: '4189191225395228', user: author, text_raw:
 let response = sample;
 let status = 200;
 let invalidJson = false;
+let mediaResponse;
+let transferProbe;
 
 const context = vm.createContext({
   TextEncoder, URL, AbortSignal,
@@ -32,6 +34,11 @@ const context = vm.createContext({
     getElementById: () => null, createElement: () => ({}), head: { appendChild() {} }
   },
   async fetch(url, options) {
+    if (url === video && mediaResponse) {
+      assert.equal(options.credentials, 'omit');
+      assert.equal(options.referrerPolicy, 'strict-origin-when-cross-origin');
+      return mediaResponse;
+    }
     requests.push(url);
     assert.equal(options.credentials, 'same-origin');
     assert.equal(options.redirect, 'error');
@@ -41,12 +48,18 @@ const context = vm.createContext({
   },
   GM_info: { downloadMode: 'browser' },
   GM_download(request) { downloads.push(request); },
-  GM_xmlhttpRequest() { assert.fail('Weibo should not use a third-party resolver'); }
+  GM_xmlhttpRequest(request) {
+    assert.equal(request.method, 'HEAD');
+    assert.equal(request.url, video);
+    assert.equal(request.anonymous, true);
+    assert.equal(request.headers, undefined);
+    request.onload(transferProbe);
+  }
 });
 const source = fs.readFileSync(__dirname + '/x-twitter-mp4-downloader.user.js', 'utf8');
 vm.runInContext(source.replace('  const initial = new Set();',
-  '  globalThis.api = { getWeiboReference, collectWeiboMedia, fetchWeiboMedia, resolveMedia, submitDownloads }; return;'), context);
-const { getWeiboReference, collectWeiboMedia, fetchWeiboMedia, resolveMedia, submitDownloads } = context.api;
+  '  globalThis.api = { getWeiboReference, collectWeiboMedia, fetchWeiboMedia, resolveMedia, submitDownloads, directWeiboFile, saveWeiboStream }; return;'), context);
+const { getWeiboReference, collectWeiboMedia, fetchWeiboMedia, resolveMedia, submitDownloads, directWeiboFile, saveWeiboStream } = context.api;
 const names = r => Array.from(r.media, x => [x.url, x.extension, x.index]);
 
 (async () => {
@@ -102,5 +115,22 @@ const names = r => Array.from(r.media, x => [x.url, x.extension, x.index]);
   invalidJson = false;
   status = 403;
   await assert.rejects(fetchWeiboMedia(ref), /HTTP 403/);
+  const chosen = { url: video, extension: '.mp4', index: 0 };
+  transferProbe = { status: 200, finalUrl: video, responseHeaders: 'Content-Type: text/html; charset=utf-8' };
+  assert.equal(await directWeiboFile(chosen), false);
+  transferProbe.responseHeaders = 'X-Info: z\r\nContent-Type: video/mp4; charset=binary\r\n';
+  assert.equal(await directWeiboFile(chosen), true);
+  transferProbe.finalUrl = 'https://outside.example/redirect.mp4';
+  assert.equal(await directWeiboFile(chosen), false);
+  let cancelled = false;
+  mediaResponse = { ok: true, status: 200, headers: { get: () => 'text/html' },
+    body: { async cancel() { cancelled = true; } } };
+  const output = {};
+  const file = { async createWritable() { assert.fail('HTML should open no writer'); } };
+  await assert.rejects(saveWeiboStream(chosen, file), /没有返回原文件/);
+  assert.equal(cancelled, true);
+  mediaResponse.headers.get = () => 'video/mp4';
+  mediaResponse.body.pipeTo = async dest => { assert.equal(dest, output); };
+  await saveWeiboStream(chosen, { async createWritable() { return output; } });
   console.log('PASS: Weibo photos, live photo, video, mixed order, repost, scope, direct browser handoff');
 })().catch(error => { console.error(error); process.exitCode = 1; });

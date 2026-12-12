@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         X/Twitter MP4 direct links + download
 // @namespace    local.codex
-// @version      1.10.0
+// @version      1.10.1
 // @updateURL    https://raw.githubusercontent.com/yangyangha1/x-twitter-mp4-downloader/main/x-twitter-mp4-downloader.user.js
 // @downloadURL  https://raw.githubusercontent.com/yangyangha1/x-twitter-mp4-downloader/main/x-twitter-mp4-downloader.user.js
 // @description  Copy media links or download images and videos from X/Twitter, Weibo and Instagram posts.
@@ -107,6 +107,32 @@
     .x-mp4-button:hover {
       color: rgb(29, 155, 240);
       background: rgba(29, 155, 240, 0.1);
+    }
+
+    .x-mp4-weibo-slot {
+      display: flex;
+      flex: 1 1 0%;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      min-width: max-content;
+    }
+
+    .x-mp4-weibo-slot .x-mp4-button {
+      color: inherit;
+      background: transparent;
+      border-radius: 0;
+      height: auto;
+      min-height: 28px;
+      font: inherit;
+      font-size: 12px;
+      line-height: normal;
+      padding: 0;
+    }
+
+    .x-mp4-weibo-slot .x-mp4-button:hover {
+      color: var(--w-brand, #ff8200);
+      background: transparent;
     }
 
     .x-mp4-button:disabled {
@@ -407,7 +433,7 @@
       // New Weibo uses build-specific class suffixes; avoid depending on them.
       for (const button of footer.querySelectorAll('button[class*="toolbar_"], [role="button"][class*="toolbar_"]')) {
         const item = button.closest('[class*="toolbar_item"], .woo-box-item-flex');
-        if (item?.parentElement && footer.contains(item.parentElement)) return item.parentElement;
+        if (item?.parentElement && !item.closest('.x-mp4-weibo-slot') && footer.contains(item.parentElement)) return item.parentElement;
       }
       return footer.querySelector('[role="toolbar"], [class*="toolbar_wrap"], [class*="toolbar_"] .woo-box-flex') || footer;
     }
@@ -811,6 +837,67 @@
     return wrapper;
   }
 
+  // Weibo may serve an HTML denial page to requests without a page referrer.
+  // Probe metadata only before letting Chrome submit a direct download.
+  function directWeiboFile(item) {
+    return new Promise(resolve => {
+      try {
+        GM_xmlhttpRequest({
+          method: 'HEAD', url: item.url, anonymous: true, timeout: 4000,
+          onload(response) {
+            try {
+              const type = response.responseHeaders?.match(/^content-type:\s*([^\r\n;]+)/im)?.[1];
+              resolve(response.status >= 200 && response.status < 300 &&
+                !!weiboMediaUrl(response.finalUrl || item.url) && weiboResponseType(type, item.extension));
+            } catch { resolve(false); }
+          },
+          onerror: () => resolve(false), ontimeout: () => resolve(false), onabort: () => resolve(false)
+        });
+      } catch { resolve(false); }
+    });
+  }
+
+  function weiboResponseType(type, extension) {
+    const MIME = String(type || '').split(';')[0].trim().toLowerCase();
+    if (extension === '.mov') return MIME === 'video/quicktime' || MIME === 'video/mp4';
+    if (/^\.(mp4|m4v|webm)$/.test(extension)) return /^video\/(mp4|x-m4v|webm)$/.test(MIME);
+    return /^image\/(jpeg|jpg|png|gif|webp|avif)$/.test(MIME);
+  }
+
+  const fileNameFor = (result, item) => buildFilename(result.ref, result.text, result.authorName,
+    result.authorHandle, item.extension, item.index, result.total);
+
+  function pickWeiboFiles(result, list) {
+    if (list.length === 1) return window.showSaveFilePicker({ suggestedName: fileNameFor(result, list[0]) });
+    return window.showDirectoryPicker({ mode: 'readwrite' });
+  }
+
+  async function saveWeiboStream(item, file) {
+    const response = await fetch(item.url, {
+      credentials: 'omit', redirect: 'error', referrerPolicy: 'strict-origin-when-cross-origin'
+    });
+    if (!response.ok || !response.body || !weiboResponseType(response.headers.get('content-type'), item.extension)) {
+      await response.body?.cancel();
+      throw new Error('微博媒体服务器没有返回原文件（HTTP ' + response.status + '）');
+    }
+    // Native streaming file writer: never accumulate the whole video in memory.
+    let output;
+    try { output = await file.createWritable(); } catch (error) { await response.body.cancel(); throw error; }
+    await response.body.pipeTo(output);
+  }
+
+  async function createUniqueWeiboFile(directory, name) {
+    const dot = name.lastIndexOf('.');
+    for (let n = 0; n < 1000; n++) {
+      const candidate = n ? name.slice(0, dot) + ' (' + n + ')' + name.slice(dot) : name;
+      try { await directory.getFileHandle(candidate); } catch (error) {
+        if (error.name === 'NotFoundError') return directory.getFileHandle(candidate, { create: true });
+        if (error.name !== 'TypeMismatchError') throw error;
+      }
+    }
+    throw new Error('同名文件过多，请换一个目录');
+  }
+
   function submitDownloads(result, retry, onUnavailable, onComplete = () => {}) {
     if (typeof GM_download !== 'function' || GM_info.downloadMode !== 'browser') {
       throw new Error('请在油猴设置中将下载模式设为「浏览器 API」。');
@@ -825,8 +912,7 @@
     }
     for (const item of result.media) {
       if (retry && !retry.has(item.index)) continue;
-      const name = buildFilename(result.ref, result.text, result.authorName,
-        result.authorHandle, item.extension, item.index, result.total);
+      const name = fileNameFor(result, item);
       try {
         const downloadUrl = new URL(item.url);
         // URL fragments stay in Chrome and are not sent to the media server.
@@ -842,6 +928,8 @@
           onerror({ error } = {}) {
             if (['not_enabled', 'not_whitelisted', 'not_permitted', 'not_supported'].includes(error)) {
               onUnavailable({ index: item.index, message: '请检查油猴下载权限及扩展名白名单（' + error + '）' });
+            } else if (result.ref.site === 'weibo' && error === 'not_succeeded') {
+              onUnavailable({ index: item.index, message: 'Chrome 未能直接下载，可选保存位置后用微博页面保存', streamFallback: true });
             }
           }
         });
@@ -879,12 +967,14 @@
     if (previous && previous.id !== ref?.id) {
       previous.copy.remove();
       previous.download.remove();
+      previous.slot?.remove();
       previous.fallback.remove();
       delete previous.group.dataset.xMp4Group;
       controls.delete(article);
       delete article.dataset.xMp4Current;
     }
     if (!ref) return;
+    const isWeibo = ref.site === 'weibo';
     article.dataset.xMp4Current = '1';
     const current = controls.get(article);
     if (current) {
@@ -893,7 +983,9 @@
       if (bar) current.fallback.remove();
       else if (target.parentElement !== article) article.appendChild(target);
       if (bar && !ref.site) bar.dataset.xMp4Group = '1';
-      if (current.copy.parentElement !== target || current.download.parentElement !== target) {
+      if (current.slot) {
+        if (current.slot.parentElement !== target) target.append(current.slot);
+      } else if (current.copy.parentElement !== target || current.download.parentElement !== target) {
         target.append(current.copy, current.download);
       }
       current.group = target;
@@ -919,7 +1011,8 @@
     );
     const copyLabel = document.createElement('span');
     copyLabel.textContent = '链接';
-    copyButton.append(copyIcon, copyLabel);
+    if (!isWeibo) copyButton.append(copyIcon);
+    copyButton.append(copyLabel);
     copyWrapper.appendChild(copyButton);
 
     let hasCopied = false;
@@ -961,10 +1054,11 @@
     downloadButton.className = 'x-mp4-button';
     downloadButton.setAttribute('aria-label', '下载全部媒体');
     downloadButton.title = '下载全部视频和图片';
-    downloadButton.appendChild(createSvgIcon('M12 3v12 M7.5 10.5 12 15l4.5-4.5 M5 20h14'));
+    if (!isWeibo) downloadButton.appendChild(createSvgIcon('M12 3v12 M7.5 10.5 12 15l4.5-4.5 M5 20h14'));
     downloadWrapper.appendChild(downloadButton);
 
     const status = document.createElement('span');
+    status.textContent = isWeibo ? '下载' : '';
     const completion = document.createElement('span');
     completion.dataset.xMp4DownloadComplete = ref.id;
     completion.setAttribute('aria-label', '全部下载完成');
@@ -975,17 +1069,70 @@
     let retry = null;
     let previousResult;
     let attempt = 0;
+    const streamItems = new Map();
+    let streamResult;
+    function setStreamLabel() {
+      status.textContent = '保存文件';
+      downloadButton.title = '微博限制浏览器直下，点击选择保存位置';
+    }
+    function completeItem(submitted, index) {
+      submitted.done.add(index);
+      if (submitted.count < 1 || submitted.done.size !== submitted.count || completedPosts.has(ref.id)) return;
+      completedPosts.add(ref.id);
+      completion.textContent = '√';
+      for (const marker of document.querySelectorAll?.('[data-x-mp4-download-complete="' + ref.id + '"]') || []) {
+        marker.textContent = '√';
+      }
+    }
     downloadButton.addEventListener('click', async event => {
       event.preventDefault();
       event.stopPropagation();
       clearTimeout(resetDownload);
       downloadButton.disabled = true;
+      if (isWeibo && streamItems.size) {
+        try {
+          if (typeof window.showSaveFilePicker !== 'function' || typeof window.showDirectoryPicker !== 'function')
+            throw new Error('请使用支持选择保存位置的桌面 Chrome 或 Edge');
+          const selected = [...streamItems.values()];
+          const handle = await pickWeiboFiles(streamResult, selected);
+          // Refresh signed URLs after the picker closes; reuse the original names.
+          const fresh = await resolveMedia(ref, true);
+          if (fresh.total !== streamResult.total) throw new Error('微博媒体已变化，请刷新帖子');
+          for (const item of selected) {
+            const replacement = fresh.media.find(x => x.index === item.index && x.extension === item.extension);
+            if (!replacement) throw new Error('重新解析微博后未找到此文件');
+            status.textContent = '保存中…';
+            const file = selected.length === 1 ? handle : await createUniqueWeiboFile(handle, fileNameFor(streamResult, item));
+            await saveWeiboStream(replacement, file);
+            streamItems.delete(item.index);
+            completeItem(batch, item.index);
+          }
+          status.textContent = '下载';
+          downloadButton.title = '下载全部视频和图片';
+        } catch (error) {
+          setStreamLabel();
+          if (error.name !== 'AbortError') {
+            status.textContent = '重试保存';
+            downloadButton.title = error.message;
+          }
+        } finally { downloadButton.disabled = false; }
+        return;
+      }
       const currentAttempt = ++attempt;
       downloadButton.style.color = '';
       status.textContent = '解析…';
       const failures = new Map();
       function showFailure(item) {
         if (currentAttempt !== attempt) return;
+        if (isWeibo && item.streamFallback && streamResult) {
+          const file = streamResult.media.find(x => x.index === item.index);
+          if (file) {
+            streamItems.set(file.index, file);
+            clearTimeout(resetDownload);
+            setStreamLabel();
+            return;
+          }
+        }
         failures.set(item.index, item);
         retry = new Set(failures.keys());
         clearTimeout(resetDownload);
@@ -995,7 +1142,7 @@
       }
       try {
         const needsResolution = retry && previousResult?.failures.some(item => retry.has(item.index));
-        const result = retry && !needsResolution ? previousResult : await resolveMedia(ref, !!retry);
+        const result = retry && !needsResolution && !isWeibo ? previousResult : await resolveMedia(ref, !!retry || isWeibo);
         if (retry && result.total !== previousResult.total) {
           throw new Error('媒体数量发生变化，请刷新帖子后重新下载');
         }
@@ -1004,22 +1151,29 @@
         retry = null;
         if (!selection || !batch) batch = { count: result.total, done: new Set() };
         const submitted = batch;
-        function showCompletion(index) {
-          submitted.done.add(index);
-          if (submitted.count < 1 || submitted.done.size !== submitted.count || completedPosts.has(ref.id)) return;
-          completedPosts.add(ref.id);
-          completion.textContent = '√';
-          // The original button may have been detached while Chrome was downloading.
-          for (const marker of document.querySelectorAll?.('[data-x-mp4-download-complete="' + ref.id + '"]') || []) {
-            marker.textContent = '√';
+        let direct = result;
+        if (isWeibo) {
+          streamResult = result;
+          const candidates = result.media.filter(item => !selection || selection.has(item.index));
+          const allowed = await Promise.all(candidates.map(directWeiboFile));
+          for (let i = 0; i < candidates.length; i++) {
+            if (!allowed[i]) streamItems.set(candidates[i].index, candidates[i]);
           }
+          direct = { ...result, media: candidates.filter((_, i) => allowed[i]) };
         }
-        submitDownloads(result, selection, showFailure, showCompletion).forEach(showFailure);
+        const directSelection = isWeibo && selection ? new Set([...selection].filter(index => !streamItems.has(index))) : selection;
+        if (direct.media.length || direct.failures.length) {
+          submitDownloads(direct, directSelection, showFailure, index => completeItem(submitted, index)).forEach(showFailure);
+        }
+        if (streamItems.size) {
+          setStreamLabel();
+          return;
+        }
         if (!failures.size) {
           status.textContent = '已请求';
           downloadButton.title = '请在浏览器下载列表查看';
           resetDownload = setTimeout(() => {
-            status.textContent = '';
+            status.textContent = isWeibo ? '下载' : '';
             downloadButton.title = '下载全部视频和图片';
           }, 1800);
         }
@@ -1031,8 +1185,14 @@
       }
     });
 
-    group.append(copyWrapper, downloadWrapper);
-    controls.set(article, { id: ref.id, group, fallback, copy: copyWrapper, download: downloadWrapper });
+    const slot = isWeibo ? document.createElement('div') : null;
+    if (slot) {
+      slot.className = 'woo-box-item-flex x-mp4-weibo-slot';
+      slot.dataset.xMp4Action = '1';
+      slot.append(copyWrapper, downloadWrapper);
+      group.append(slot);
+    } else group.append(copyWrapper, downloadWrapper);
+    controls.set(article, { id: ref.id, group, fallback, copy: copyWrapper, download: downloadWrapper, slot });
   }
 
   function describeFailures(failures) {
