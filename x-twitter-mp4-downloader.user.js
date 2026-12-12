@@ -423,9 +423,23 @@
       const match = url.pathname.match(/^\/(detail|\d{4,24})\/([A-Za-z0-9]{5,24})\/?$/);
       if (!match) continue;
       const [, uid, id] = match;
-      candidates.set(id, { site: 'weibo', id, handle: uid === 'detail' ? '' : uid });
+      const handles = candidates.get(id) || new Set();
+      if (uid !== 'detail') handles.add(uid);
+      candidates.set(id, handles);
     }
-    return candidates.size === 1 ? candidates.values().next().value : null;
+    if (candidates.size !== 1) return null;
+    const [[id, handles]] = candidates;
+    // Prefer the account-specific permalink, regardless of link order. In case
+    // of conflicting author aliases, the ID-specific detail URL is safer.
+    return { site: 'weibo', id, handle: handles.size === 1 ? handles.values().next().value : '' };
+  }
+
+  function getWeiboPermalink(ref) {
+    if (ref?.site !== 'weibo' || !/^[A-Za-z0-9]{5,24}$/.test(ref.id || '')) return null;
+    const owner = /^\d{4,24}$/.test(ref.handle || '') ? ref.handle : 'detail';
+    // Construct from the clicked post's validated path segments only; never
+    // use location.href, quoted links, a CDN, query parameters or fragments.
+    return 'https://weibo.com/' + owner + '/' + ref.id;
   }
 
   function getWeiboActionBar(article) {

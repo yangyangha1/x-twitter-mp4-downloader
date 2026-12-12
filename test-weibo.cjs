@@ -52,18 +52,36 @@ const context = vm.createContext({
 });
 const source = fs.readFileSync(__dirname + '/x-twitter-mp4-downloader.user.js', 'utf8');
 vm.runInContext(source.replace('  const initial = new Set();',
-  '  globalThis.api = { getWeiboReference, getWeiboActionBar, collectWeiboMedia, fetchWeiboMedia, resolveMedia, submitDownloads, getWeiboBlob }; return;'), context);
-const { getWeiboReference, getWeiboActionBar, collectWeiboMedia, fetchWeiboMedia, resolveMedia, submitDownloads, getWeiboBlob } = context.api;
+  '  globalThis.api = { getWeiboReference, getWeiboPermalink, getWeiboActionBar, collectWeiboMedia, fetchWeiboMedia, resolveMedia, submitDownloads, getWeiboBlob }; return;'), context);
+const { getWeiboReference, getWeiboPermalink, getWeiboActionBar, collectWeiboMedia, fetchWeiboMedia, resolveMedia, submitDownloads, getWeiboBlob } = context.api;
 const names = r => Array.from(r.media, x => [x.url, x.extension, x.index]);
 
 (async () => {
-  const article = {
-    querySelectorAll: () => [
-      { getAttribute: () => '/1234567890/AbC123xy', closest: selector => selector === 'article' ? article : null },
-      { getAttribute: () => '/u/1234567890', closest: selector => selector === 'article' ? article : null }
-    ]
-  };
+  const article = { querySelectorAll: () => links };
+  const anchor = (href, { quoted, nested } = {}) => ({
+    getAttribute: () => href,
+    closest: selector => selector === 'article' ? (nested ? {} : article) : (quoted ? {} : null)
+  });
+  const own = anchor('/1234567890/AbC123xy?from=feed#comment');
+  const alias = anchor('https://www.weibo.com/detail/AbC123xy?from=home');
+  const links = [own, anchor('/u/1234567890'), alias,
+    anchor('/9876543210/Other123', { quoted: true }),
+    anchor('/9876543210/Other456', { nested: true }),
+    anchor('https://weibo.com.example.invalid/9876543210/Other789')
+  ];
   assert.equal(getWeiboReference(article).id, id);
+  assert.equal(getWeiboPermalink(getWeiboReference(article)), 'https://weibo.com/1234567890/AbC123xy');
+  links.reverse();
+  assert.equal(getWeiboPermalink(getWeiboReference(article)), 'https://weibo.com/1234567890/AbC123xy');
+  links.push(anchor('/9876543210/Fake890'));
+  assert.equal(getWeiboPermalink(getWeiboReference(article)), null);
+  links.pop();
+  links.push(anchor('/9876543210/AbC123xy'));
+  assert.equal(getWeiboPermalink(getWeiboReference(article)), 'https://weibo.com/detail/AbC123xy');
+  links.splice(0, links.length, alias);
+  assert.equal(getWeiboPermalink(getWeiboReference(article)), 'https://weibo.com/detail/AbC123xy');
+  assert.equal(getWeiboPermalink({ site: 'weibo', id: 'unsafe/id', handle: '1234567890' }), null);
+  assert.equal(getWeiboPermalink({ site: 'instagram', id, handle: '1234567890' }), null);
   // The right-side share lane and the left engagement cluster sit in one
   // outer layout; the userscript belongs inside the actual engagement row.
   const flex = native => ({ matches: () => true, querySelector: () => native });
