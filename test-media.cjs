@@ -96,7 +96,13 @@ async function testSources() {
   assert.equal(collectMedia({ media: { videos: [video], photos: [photo] } }).media.length, 2);
   assert.equal(collectMedia({ media: { all: [video, video] } }).media.length, 1);
   const duplicate = { type: 'video', url: 'https://video.twimg.com/high.mp4?tag=31' };
-  assert.equal(collectMedia({ media: { all: [video, duplicate] } }).media.length, 1);
+  const deduplicated = collectMedia({ media: { all: [video, duplicate] } });
+  assert.equal(deduplicated.media.length, 1);
+  assert.equal(deduplicated.total, 1);
+  const compact = collectMedia({ media: { all: [video, duplicate, bad, photo] } });
+  assert.equal(compact.total, 3);
+  assert.equal(compact.failures[0].index, 1);
+  assert.equal(compact.media[1].index, 2);
   const mixed = collectMedia({ media: { all: [video, bad, photo, { type: 'photo', url: 'https://evil.test/a.jpg' }] } });
   assert.equal(mixed.media.length, 2);
   assert.equal(mixed.failures.length, 2);
@@ -262,6 +268,52 @@ async function testButtons(result) {
   links.splice(1, 1, link('user/status/456'));
   addButtons(article);
   assert.equal(bar.children[1].children[0].children.at(-1).textContent, '√');
+
+  const handedOff = [];
+  context.GM_download = request => handedOff.push(request);
+  const clickDownload = () => bar.children[1].children[0].events.click(click);
+  function render(id) {
+    links.splice(1, 1, link('user/status/' + id));
+    addButtons(article);
+    respond = () => ({ status: { ...tweet, id, media: { all: [video, photo] } } });
+    return bar.children[1].children[0];
+  }
+  render('700');
+  await clickDownload();
+  handedOff[0].onload();
+  handedOff[1].onerror({ error: 'not_succeeded' });
+  render('701');
+  const remounted = render('700');
+  assert.match(remounted.title, /第 2 项/);
+  await clickDownload();
+  assert.equal(handedOff.length, 3);
+  assert.equal(handedOff[2].name, handedOff[1].name);
+  handedOff[2].onload();
+  assert.equal(remounted.dataset.xMp4State, 'success');
+
+  handedOff.length = 0;
+  const racing = render('702');
+  await clickDownload();
+  handedOff[0].onerror();
+  await clickDownload();
+  handedOff[1].ontimeout();
+  handedOff[2].onload();
+  handedOff[0].onload(); // A stale terminal event cannot overwrite a newer outcome.
+  assert.match(racing.title, /第 2 项/);
+  await clickDownload();
+  assert.equal(handedOff.length, 4);
+  assert.equal(handedOff[3].name, handedOff[1].name);
+  handedOff[3].onload();
+  assert.equal(racing.dataset.xMp4State, 'success');
+
+  handedOff.length = 0;
+  const unique = render('703');
+  respond = () => ({ status: { ...tweet, id: '703', media: { all: [video, video] } } });
+  await clickDownload();
+  assert.equal(handedOff.length, 1);
+  assert.equal(handedOff[0].name, '用户@user-正文.mp4');
+  handedOff[0].onload();
+  assert.equal(unique.dataset.xMp4State, 'success');
 }
 
 

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         X/Twitter MP4 direct links + download
 // @namespace    local.codex
-// @version      1.10.7
+// @version      1.11.0
 // @updateURL    https://raw.githubusercontent.com/yangyangha1/x-twitter-mp4-downloader/main/x-twitter-mp4-downloader.user.js
 // @downloadURL  https://raw.githubusercontent.com/yangyangha1/x-twitter-mp4-downloader/main/x-twitter-mp4-downloader.user.js
 // @description  Copy media links or download images and videos from X/Twitter, Weibo and Instagram posts.
@@ -39,7 +39,6 @@
   const pending = new Map();
   const controls = new WeakMap();
   // In-memory only: a new page load starts with no completion marks.
-  const completedPosts = new Set();
   const downloadStatus = new Map();
 
   if (document.getElementById('x-mp4-downloader-style')) return;
@@ -177,9 +176,9 @@
   `;
   document.head.appendChild(style);
 
-  function getPostReference(article) {
+  function getPostReference(article, signals) {
     const posts = new Map();
-    let author;
+    const profiles = new Set();
     for (const link of article.querySelectorAll('a[href]')) {
       if (link.closest(postSelector) !== article || link.closest('[data-testid="quoteTweet"], blockquote')) continue;
       let url;
@@ -190,24 +189,33 @@
       }
       if (!/^(?:www\.)?(?:x|twitter)\.com$/i.test(url.hostname)) continue;
       const profile = url.pathname.match(/^\/(\w+)\/?$/);
-      if (profile && !author) author = profile[1].toLowerCase();
+      if (profile) profiles.add(profile[1].toLowerCase());
       const match = url.pathname.match(/^\/(\w+)\/(?:web\/)?status\/(\d+)(?:\/(analytics))?\/?$/);
       if (!match) continue;
       const [, handle, id, analytics] = match;
       const post = posts.get(id) || { handle, id };
-      if (analytics) post.analytics = true;
-      if (link.querySelector('time')) post.timestamp = true;
+      if (analytics) {
+        post.analytics = true;
+        signals?.analytics.add(id);
+      }
+      if (link.querySelector('time')) {
+        post.timestamp = true;
+        signals?.times.add(id);
+      }
       posts.set(id, post);
     }
     const all = [...posts.values()];
-    const own = all.filter(post => post.analytics);
-    const candidates = all.filter(post =>
-      !author || post.handle.toLowerCase() === author || post.handle === 'i');
-    const timed = candidates.filter(post => post.timestamp);
-    const matches = own.length ? own : candidates.length === 1 ? candidates : timed;
-    if (matches.length !== 1) return null;
-    const { handle, id } = matches[0];
-    return { handle, id };
+    const timed = all.filter(post => post.timestamp);
+    const stats = all.filter(post => post.analytics);
+    // A recycled card can still contain the previous post's analytics link.
+    // Wait for the two signals to agree before enabling either action.
+    if (timed.length > 1 || stats.length > 1 ||
+        (timed.length && stats.length && timed[0] !== stats[0])) return null;
+    const matchesAuthor = post => !profiles.size || post.handle === 'i' || profiles.has(post.handle.toLowerCase());
+    const candidates = all.filter(matchesAuthor);
+    const match = timed[0] || stats[0] || (candidates.length === 1 && candidates[0]);
+    if (!match || !matchesAuthor(match)) return null;
+    return { handle: match.handle, id: match.id };
   }
 
   function requestJson(url) {
@@ -342,7 +350,8 @@
     const media = [];
     const failures = [];
     const seen = new Set();
-    items.forEach((item, index) => {
+    items.forEach(item => {
+      const index = media.length + failures.length;
       try {
         let file;
         if (item.type === 'photo' || (!item.type && !item.formats && !isMp4Url(item.url))) {
@@ -362,7 +371,7 @@
         failures.push({ index, message: error.message });
       }
     });
-    return { media, failures, total: items.length };
+    return { media, failures, total: media.length + failures.length };
   }
 
   function sanitizeFilename(value) {
@@ -409,7 +418,7 @@
     if (pending.has(cacheKey)) return pending.get(cacheKey);
     mediaCache.delete(cacheKey);
     const request = ref.site === 'weibo' ? fetchWeiboMedia(ref) :
-      ref.site === 'instagram' ? fetchInstagramMedia(ref) : fetchMedia(ref);
+      ref.site === 'instagram' ? fetchInstagramMedia(ref, refresh) : fetchMedia(ref);
     pending.set(cacheKey, request);
     try {
       const result = await request;
@@ -623,10 +632,17 @@
       if (total) return { media, failures, total };
     }
     const pictures = post.pic_infos && typeof post.pic_infos === 'object' ? post.pic_infos : {};
-    const ordered = Array.isArray(post.pic_ids) ? post.pic_ids.filter(id => Object.prototype.hasOwnProperty.call(pictures, id)) : [];
+    const ordered = Array.isArray(post.pic_ids) ? post.pic_ids.map(String) : [];
     const ids = [...new Set([...ordered, ...Object.keys(pictures)])];
-    for (const id of ids) addPhoto(pictures[id]);
-    if (!ids.length && Array.isArray(post.pics)) for (const picture of post.pics) addPhoto(picture);
+    const pics = Array.isArray(post.pics) ? post.pics : [];
+    // A declared ID without details must keep its slot for a later retry.
+    const byId = new Map(pics.map(pic => [String(pic?.pid ?? pic?.pic_id ?? pic?.id), pic]));
+    ids.forEach((id, index) => {
+      const pic = Object.hasOwn(pictures, id) ? pictures[id] : byId.get(id);
+      const aligned = pics.length === ids.length && pics[index];
+      addPhoto(pic || (aligned && !aligned.pid && !aligned.pic_id && !aligned.id ? aligned : null));
+    });
+    if (!ids.length) for (const picture of pics) addPhoto(picture);
     const video = post.page_info?.media_info;
     if (video && (post.page_info.type === 'video' ||
         video.playback_list || video.stream_url || video.stream_url_hd ||
@@ -867,10 +883,10 @@
       authorName: handle, total: 1, failures: [], media: [{ ...file, index: 0 }] };
   }
 
-  async function fetchInstagramMedia(ref) {
+  async function fetchInstagramMedia(ref, refresh = false) {
     const id = instagramId(ref.id);
     const pageResult = instagramEmbeddedPost(ref, id);
-    if (pageResult?.media.length && !pageResult.failures.length && pageResult.total > 1) return pageResult;
+    if (!refresh && pageResult?.media.length && !pageResult.failures.length && pageResult.total > 1) return pageResult;
     let problem;
     if (id) {
       try {
@@ -930,7 +946,10 @@
     button.setAttribute('aria-description', message);
     button.setAttribute('aria-busy', String(state === 'busy'));
     const marker = button.querySelector('[data-x-mp4-download-complete]');
-    if (marker) marker.textContent = state === 'success' ? '√' : '';
+    if (marker) {
+      marker.textContent = state === 'success' ? '√' : '';
+      button.disabled = state === 'sent' || (state === 'busy' && button.dataset.xMp4Site !== 'weibo');
+    }
   }
 
   function createActionItem() {
@@ -1009,57 +1028,101 @@
     }
   }
 
-  async function externalMediaLinks(result, probe = verifyExternalLink) {
+  async function instagramChoice(item, probe, failedUrl) {
+    const candidates = [item, ...(item.variants || [])].slice(0, 5);
+    // On explicit retry, prefer a different URL over the last failed transfer.
+    if (failedUrl) candidates.sort((a, b) => Number(a.url === failedUrl) - Number(b.url === failedUrl));
+    const first = await probe(candidates[0], 'instagram');
+    const checks = first === true ? [true] :
+      [first, ...await Promise.all(candidates.slice(1).map(file => probe(file, 'instagram')))];
+    // CORS can hide a valid signed URL. A definitive HTTP rejection cannot.
+    const verified = checks.indexOf(true);
+    const chosen = verified < 0 ? checks.indexOf(null) : verified;
+    if (chosen < 0) return null;
+    const { url, extension } = candidates[chosen];
+    const variants = candidates.filter((_, i) => i !== chosen && checks[i] !== false)
+      .map(({ url, extension }) => ({ url, extension }));
+    return { file: { index: item.index, url, extension, variants }, unchecked: verified < 0 };
+  }
+
+  async function externalMediaLinks(result, probe = verifyExternalLink, retry = null) {
     if (!result.ref.site) return { urls: result.media.map(item => item.url), failures: result.failures, unchecked: 0 };
     const urls = new Array(result.media.length).fill(null);
     let next = 0, unchecked = 0;
     async function worker() {
       while (next < result.media.length) {
         const i = next++, item = result.media[i];
-        const candidates = [item, ...(item.variants || [])].slice(0, 5);
-        const primary = await probe(item, result.ref.site);
-        if (primary === true) { urls[i] = item.url; continue; }
-        const alternatives = await Promise.all(candidates.slice(1).map(candidate => probe(candidate, result.ref.site)));
-        const alternate = alternatives.indexOf(true);
-        if (alternate >= 0) { urls[i] = candidates[alternate + 1].url; continue; }
-        // Instagram's CDN may not expose its response to JavaScript, even when
-        // the unmodified signed URL can be opened independently. Keep it,
-        // explicitly unverified, rather than discarding a usable original.
+        if (retry && !retry.has(item.index)) continue;
         if (result.ref.site === 'instagram') {
-          const undetermined = [primary, ...alternatives].indexOf(null);
-          if (undetermined >= 0) { urls[i] = candidates[undetermined].url; unchecked++; }
+          const choice = await instagramChoice(item, probe, retry?.get(item.index)?.url);
+          if (!choice) continue;
+          // Cache the actual file (including its extension), not just clipboard text.
+          result.media[i] = choice.file;
+          urls[i] = choice.file.url;
+          if (choice.unchecked) unchecked++;
+        } else {
+          const candidates = [item, ...(item.variants || [])].slice(0, 5);
+          for (const candidate of candidates) {
+            if (await probe(candidate, result.ref.site) === true) { urls[i] = candidate.url; break; }
+          }
         }
       }
     }
     await Promise.all(Array.from({ length: Math.min(3, result.media.length) }, worker));
     const failures = [...result.failures, ...result.media.flatMap((item, i) =>
-      urls[i] ? [] : [{ index: item.index, message: '没有验证到可匿名读取的 MP4／图片地址' }])];
-    return { urls: urls.filter(Boolean), failures, unchecked };
+      urls[i] || (retry && !retry.has(item.index)) ? [] :
+        [{ index: item.index, message: '没有验证到可匿名读取的 MP4／图片地址' }])];
+    const key = result.ref.site + ':' + result.ref.id;
+    if (failures.length && mediaCache.get(key)?.result === result) mediaCache.delete(key);
+    return { urls: urls.filter(Boolean), media: result.media.filter((_, i) => urls[i]), failures, unchecked };
   }
 
   const fileNameFor = (result, item) => buildFilename(result.ref, result.text, result.authorName,
     result.authorHandle, item.extension, item.index, result.total);
 
-  async function getWeiboBlob(item) {
+  async function getWeiboBlob(item, signal) {
     if (!weiboMediaUrl(item.url)) throw new Error('不是微博媒体地址');
-    const response = await fetch(item.url, {
-      credentials: 'omit', redirect: 'error',
-      referrerPolicy: 'strict-origin-when-cross-origin'
-    });
-    if (!response.ok || response.status === 206 || !weiboResponseType(response.headers.get('content-type'), item.extension)) {
-      await response.body?.cancel();
-      throw new Error('微博没有返回完整的原文件（HTTP ' + response.status + '）');
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    signal?.throwIfAborted();
+    signal?.addEventListener('abort', cancel, { once: true });
+    // Time out inactivity, not the total duration of a large, healthy video.
+    let timer;
+    function resetDeadline() {
+      clearTimeout(timer);
+      timer = setTimeout(cancel, 45000);
     }
-    const blob = await response.blob();
-    const bytes = new Uint8Array(await blob.slice(0, 24).arrayBuffer());
-    if (bytes.length < 12 || /^\s*</.test(new TextDecoder().decode(bytes))) {
-      throw new Error('微博返回的不是媒体文件');
+    resetDeadline();
+    try {
+      const response = await fetch(item.url, {
+        credentials: 'omit', redirect: 'error', signal: controller.signal,
+        referrerPolicy: 'strict-origin-when-cross-origin'
+      });
+      if (!response.ok || response.status === 206 || !weiboResponseType(response.headers.get('content-type'), item.extension)) {
+        await response.body?.cancel();
+        throw new Error('微博没有返回完整的原文件（HTTP ' + response.status + '）');
+      }
+      const stream = response.body?.pipeThrough?.(new TransformStream({
+        transform(chunk, output) { resetDeadline(); output.enqueue(chunk); }
+      }));
+      const blob = await (stream ? new Response(stream, { headers: response.headers }) : response).blob();
+      const bytes = new Uint8Array(await blob.slice(0, 24).arrayBuffer());
+      if (bytes.length < 12 || /^\s*</.test(new TextDecoder().decode(bytes))) {
+        throw new Error('微博返回的不是媒体文件');
+      }
+      if (/^\.(mp4|m4v)$/.test(item.extension) &&
+          String.fromCharCode(...bytes.slice(4, 8)) !== 'ftyp') {
+        throw new Error('微博返回的不是有效的 MP4 文件');
+      }
+      return blob;
+    } catch (error) {
+      if (signal?.aborted) throw new Error('已取消');
+      if (controller.signal.aborted) throw new Error('微博媒体请求超时');
+      throw error;
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', cancel);
     }
-    if (/^\.(mp4|m4v)$/.test(item.extension) &&
-        String.fromCharCode(...bytes.slice(4, 8)) !== 'ftyp') {
-      throw new Error('微博返回的不是有效的 MP4 文件');
-    }
-    return blob;
   }
 
   function saveWeiboAnchor(result, item, blob) {
@@ -1075,20 +1138,27 @@
     }
   }
 
-  async function downloadWeiboFile(result, item) {
-    // Weibo's CDN requires the page context. The named anchor is the handoff
-    // to Chrome, not a claim that Chrome finished writing the file.
-    const blob = await getWeiboBlob(item);
-    saveWeiboAnchor(result, item, blob);
+  async function downloadWeiboFile(result, item, signal) {
+    let problem;
+    for (const file of [item, ...(item.variants || [])]) {
+      if (signal.aborted) throw new Error('已取消');
+      let blob;
+      try { blob = await getWeiboBlob(file, signal); }
+      catch (error) { problem = error; continue; }
+      if (signal.aborted) throw new Error('已取消');
+      saveWeiboAnchor(result, { ...file, index: item.index }, blob);
+      return;
+    }
+    throw problem;
   }
 
-  function submitDownloads(result, retry, onUnavailable, onComplete = () => {}) {
+  function submitDownloads(result, retry, onUnavailable, onComplete = () => {}, onSubmit = () => {}) {
     if (typeof GM_download !== 'function' || GM_info.downloadMode !== 'browser') {
       throw new Error('请在油猴设置中将下载模式设为「浏览器 API」。');
     }
     const failures = result.failures.filter(item => !retry || retry.has(item.index));
     if (retry) {
-      for (const index of retry) {
+      for (const index of retry.keys()) {
         if (!result.media.some(item => item.index === index) && !failures.some(item => item.index === index)) {
           failures.push({ index, message: '重新解析后未找到此项' });
         }
@@ -1096,7 +1166,18 @@
     }
     for (const item of result.media) {
       if (retry && !retry.has(item.index)) continue;
+      onSubmit(item.index);
       const name = fileNameFor(result, item);
+      // Each handoff has its own terminal callback. Late events from another
+      // file remain valid even if a failed sibling has already been retried.
+      let settled = false;
+      function reject(error) {
+        if (settled) return;
+        settled = true;
+        const permission = ['not_enabled', 'not_whitelisted', 'not_permitted', 'not_supported'].includes(error);
+        onUnavailable({ index: item.index, url: item.url, message: permission ?
+          '请检查油猴下载权限及扩展名白名单（' + error + '）' : '浏览器报告下载未完成，可在下载列表查看' });
+      }
       try {
         const downloadUrl = new URL(item.url);
         // URL fragments stay in Chrome and are not sent to the media server.
@@ -1108,17 +1189,17 @@
           mode: 'browser',
           saveAs: false,
           conflictAction: 'uniquify',
-          onload() { onComplete(item.index); },
-          onerror({ error } = {}) {
-            if (['not_enabled', 'not_whitelisted', 'not_permitted', 'not_supported'].includes(error)) {
-              onUnavailable({ index: item.index, message: '请检查油猴下载权限及扩展名白名单（' + error + '）' });
-            } else if (error) {
-              onUnavailable({ index: item.index, message: '浏览器报告下载未完成，可在下载列表查看' });
-            }
-          }
+          onload() {
+            if (settled) return;
+            settled = true;
+            onComplete(item.index);
+          },
+          onerror(details) { reject(details?.error); },
+          ontimeout() { reject('timeout'); }
         });
       } catch (error) {
-        failures.push({ index: item.index, message: error.message });
+        if (!settled) failures.push({ index: item.index, message: error.message });
+        settled = true;
       }
     }
     return failures;
@@ -1251,82 +1332,90 @@
     downloadButton.appendChild(completion);
     const initialState = downloadStatus.get(key);
     paintAction(downloadButton, initialState?.state || 'idle', initialState?.message || downloadHint, 'download');
-    function setDownloadState(state, message) {
-      if (state === 'idle') downloadStatus.delete(key);
-      else downloadStatus.set(key, { state, message });
-      paintAction(downloadButton, state, message, 'download');
-      for (const button of document.querySelectorAll?.('[data-x-mp4-download-key]') || []) {
-        if (button !== downloadButton && button.dataset.xMp4DownloadKey === key)
-          paintAction(button, state, message, 'download');
-      }
-    }
-    let batch;
-    let retry = null;
-    let previousResult;
-    let attempt = 0;
-    function recordCompletion(submitted, index) {
-      if (submitted !== batch || submitted.done.has(index)) return;
-      submitted.done.add(index);
-      if (submitted.count > 0 && submitted.done.size === submitted.count) {
-        completedPosts.add(key);
-        setDownloadState('success', isWeibo ? '全部 ' + submitted.count + ' 项已交给浏览器，请在下载列表查看' :
-          '浏览器已确认全部 ' + submitted.count + ' 项下载完成');
-      }
-    }
+
     downloadButton.addEventListener('click', async event => {
       event.preventDefault();
       event.stopPropagation();
-      if (downloadStatus.get(key)?.state === 'busy') return;
-      downloadButton.disabled = true;
-      const currentAttempt = ++attempt;
-      setDownloadState('busy', '正在解析视频和图片');
-      const failures = new Map();
-      function showFailure(item) {
-        if (currentAttempt !== attempt) return;
-        failures.set(item.index, item);
-        retry = new Set(failures.keys());
-        setDownloadState('error', '点击重试失败项目。' + describeFailures([...failures.values()]));
+      // All renderings of this post share the same batch, including after a redraw.
+      const job = downloadStatus.get(key) || {};
+      if (job.running) {
+        job.controller?.abort();
+        return;
+      }
+      if (job.batch && !job.batch.failures.size) return; // Chrome still owns the outstanding files.
+      downloadStatus.set(key, job);
+      job.running = true;
+      function paint(state, message) {
+        Object.assign(job, { state, message });
+        paintAction(downloadButton, state, message, 'download');
+        for (const button of document.querySelectorAll?.('[data-x-mp4-download-key]') || []) {
+          if (button !== downloadButton && button.dataset.xMp4DownloadKey === key)
+            paintAction(button, state, message, 'download');
+        }
+      }
+
+      paint('busy', '正在解析视频和图片');
+      const batch = job.batch || { done: new Set(), failures: new Map() };
+      // Snapshot only the failed indices. Other transfers may settle during lookup.
+      const selection = job.batch ? new Map(batch.failures) : null;
+      function update() {
+        if (job.running || job.batch !== batch) return;
+        if (batch.failures.size) {
+          paint('error', '点击重试失败项目。' + describeFailures([...batch.failures.values()]));
+        } else if (batch.done.size === batch.count) {
+          delete job.batch;
+          paint('success', isWeibo ? '全部 ' + batch.count + ' 项已交给浏览器，请在下载列表查看' :
+            '浏览器已确认全部 ' + batch.count + ' 项下载完成');
+        } else {
+          paint('sent', '已交给浏览器，请在下载列表查看');
+        }
+      }
+      function fail(item) {
+        batch.failures.set(item.index, item);
+        update();
+      }
+      function complete(index) {
+        batch.done.add(index);
+        update();
       }
       try {
-        const needsResolution = retry && previousResult?.failures.some(item => retry.has(item.index));
-        const result = retry && !needsResolution && !isWeibo ? previousResult : await resolveMedia(ref, !!retry || isWeibo);
-        if (retry && result.total !== previousResult.total) {
+        const result = await resolveMedia(ref, isWeibo || (isInstagram && !!selection));
+        if (selection && result.total !== batch.count) {
           throw new Error('媒体数量发生变化，请刷新帖子后重新下载');
         }
-        previousResult = result;
-        const selection = retry;
-        retry = null;
-        if (!selection || !batch) {
-          batch = { count: result.total, done: new Set() };
-          completedPosts.delete(key);
+        let submission = result;
+        if (isInstagram && selection) {
+          const { media, failures } = await externalMediaLinks(result, verifyExternalLink, selection);
+          submission = { ...result, media, failures };
         }
-        const submitted = batch;
+        batch.count = result.total;
         if (isWeibo) {
+          job.controller = new AbortController();
           const candidates = result.media.filter(item => !selection || selection.has(item.index));
-          const unresolved = result.failures.filter(item => !selection || selection.has(item.index));
-          unresolved.forEach(showFailure);
-          const missing = selection ? [...selection].filter(index =>
-            !candidates.some(item => item.index === index) && !unresolved.some(item => item.index === index)) : [];
-          missing.forEach(index => showFailure({ index, message: '重新解析后未找到此项' }));
+          for (const item of result.failures) if (!selection || selection.has(item.index)) fail(item);
           let attempted = 0;
           for (const item of candidates) {
-            setDownloadState('busy', '正在获取第 ' + (++attempted) + '/' + candidates.length + ' 项');
+            paint('busy', '正在获取第 ' + (++attempted) + '/' + candidates.length + ' 项，点击取消剩余下载');
             try {
-              await downloadWeiboFile(result, item);
-              recordCompletion(submitted, item.index);
-            }
-            catch (error) { showFailure({ index: item.index, message: error.message }); }
+              await downloadWeiboFile(result, item, job.controller.signal);
+              batch.failures.delete(item.index);
+              complete(item.index);
+            } catch (error) { fail({ index: item.index, message: error.message }); }
           }
         } else {
-          submitDownloads(result, selection, showFailure, index => recordCompletion(submitted, index)).forEach(showFailure);
+          // Preserve the previous errors if the browser API itself is unavailable.
+          submitDownloads(submission, selection, fail, complete,
+            index => batch.failures.delete(index)).forEach(fail);
         }
-        if (failures.size) setDownloadState('error', '点击重试失败项目。' + describeFailures([...failures.values()]));
-        else if (!completedPosts.has(key)) setDownloadState('sent', '已交给浏览器，请在下载列表查看');
+        job.batch = batch;
       } catch (error) {
-        setDownloadState('error', error.message);
+        paint('error', error.message);
+        return;
       } finally {
-        downloadButton.disabled = false;
+        delete job.controller;
+        job.running = false;
       }
+      update();
     });
 
     const slot = isWeibo || isInstagram ? document.createElement('div') : null;
@@ -1354,21 +1443,35 @@
   }
 
   function reconcileTree(root) {
+    const signals = { times: new Set(), analytics: new Set() };
     const facts = [root, ...root.querySelectorAll(postSelector)]
       .map(article => {
         const quoted = article.closest(quoteSelector);
         const viewer = weiboPage && article.querySelector(weiboViewerFooter) && getWeiboVideoViewer(article);
         const ref = quoted ? null : weiboPage ?
           (viewer || hasWeiboMedia(article) ? getWeiboReference(article) : null) :
-          instagramPage ? getInstagramReference(article) : getPostReference(article);
+          instagramPage ? getInstagramReference(article) : getPostReference(article, signals);
         return {
           article, ref, viewer,
           bar: quoted ? null : weiboPage ? getWeiboActionBar(article) :
             instagramPage ? getInstagramActionBar(article) : findActionBar(article)
         };
       });
+    // During card recycling the old analytics ID may be in a different wrapper.
+    if (signals.times.size === 1 && signals.analytics.size === 1 &&
+        !signals.times.has(signals.analytics.values().next().value)) {
+      for (const fact of facts) fact.ref = null;
+    }
+    // Keep a split card's controls on its stable root. Either sibling may
+    // disappear while the other still contains the mounted native toolbar.
+    if (!weiboPage && !instagramPage && !facts[0].ref) {
+      const refs = facts.map(fact => fact.ref).filter(Boolean);
+      if (refs.length && refs.every(ref => ref.id === refs[0].id)) facts[0].ref = refs[0];
+    }
     const entries = new Map(facts.map(fact => [fact.article, fact]));
     const owners = new Set();
+    // Scope deduplication to this rendered card, never to the entire feed.
+    const xOwners = new Map();
 
     for (const fact of facts) {
       if (!fact.ref) continue;
@@ -1378,6 +1481,10 @@
         if (!ancestor?.ref) continue;
         if (ancestor.ref.id !== fact.ref.id) break;
         owner = ancestor;
+      }
+      if (!fact.ref.site) {
+        if (!xOwners.has(fact.ref.id)) xOwners.set(fact.ref.id, owner);
+        owner = xOwners.get(fact.ref.id);
       }
       owners.add(owner);
       fact.owner = owner;
@@ -1432,6 +1539,29 @@
     node.querySelectorAll?.(postSelector).forEach(post => changed.add(treeRoot(post)));
   }
 
+  // The sibling player and close button can arrive or disappear in any order.
+  // A detached node no longer has a parent, so start at the mutation target.
+  function invalidateWeiboViewer(record, changed) {
+    const target = record.target;
+    const attrs = record.type === 'attributes';
+    const nodes = attrs ? [target] : [...record.addedNodes, ...record.removedNodes].filter(n => n.nodeType === 1);
+    const close = nodes.some(n => n.title === '关闭弹层') ||
+      (record.attributeName === 'title' && record.oldValue === '关闭弹层');
+    const parts = weiboViewerPlayer + ', ' + weiboViewerFooter;
+    const changedPart = nodes.some(n => n.matches(parts) || (!attrs && n.querySelector(parts))) ||
+      (record.attributeName === 'class' && /viewerVideoContainer|_isInViewer_/.test(record.oldValue || ''));
+    if (!close && !changedPart) return;
+    let shell = attrs ? target.parentElement : target;
+    for (let depth = 0; shell && depth < 6; shell = shell.parentElement, depth++) {
+      if (!(close && !depth) && !shell.querySelector(':scope > [title="关闭弹层"]')) continue;
+      for (const footer of shell.querySelectorAll(weiboViewerFooter)) {
+        const article = footer.closest('article');
+        if (article) changed.add(treeRoot(article));
+      }
+      break;
+    }
+  }
+
   const initial = new Set();
   if (instagramPage) markInstagramDetail();
   scansUnder(document, initial);
@@ -1444,6 +1574,7 @@
     }
     for (const record of records) {
       if (record.target.closest?.('[data-x-mp4-action]')) continue;
+      if (weiboPage) invalidateWeiboViewer(record, changed);
       const article = record.target.closest?.(postSelector);
       if (article) changed.add(treeRoot(article));
       if (record.type === 'attributes') {
@@ -1456,15 +1587,6 @@
       for (const node of record.addedNodes) {
         if (node.nodeType !== Node.ELEMENT_NODE || node.hasAttribute('data-x-mp4-action')) continue;
         scansUnder(node, changed);
-        if (weiboPage) {
-          // The player can mount after the post pane. Reconcile its matching
-          // article once both pieces of the same viewer shell are present.
-          const players = node.matches(weiboViewerPlayer) ? [node] : node.querySelectorAll(weiboViewerPlayer);
-          for (const player of players) {
-            const viewer = getWeiboVideoViewer(player);
-            if (viewer) changed.add(treeRoot(viewer.article));
-          }
-        }
       }
     }
     for (const root of changed) {
@@ -1472,7 +1594,8 @@
     }
   }).observe(document.body, {
     childList: true, subtree: true, attributes: true,
-    attributeFilter: weiboPage ? ['href', 'src', 'class'] : instagramPage ? ['href', 'src', 'aria-label', 'role'] :
+    attributeOldValue: weiboPage,
+    attributeFilter: weiboPage ? ['href', 'src', 'class', 'title'] : instagramPage ? ['href', 'src', 'aria-label', 'role'] :
       ['href', 'data-engagement-action', 'data-testid', 'role', 'aria-label']
   });
 })();

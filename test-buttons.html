@@ -56,6 +56,46 @@ function step() { return new Promise(resolve => setTimeout(resolve, 0)); }
   pair(discover, discoverBar, 'Discover with split article scopes');
   pair(detail, detailBar, 'Detail with quoted article');
 
+  const split = card('article');
+  const header = card('div', 'user', '123');
+  const footer = card('div');
+  footer.innerHTML = '<a href="https://x.com/user/status/123/analytics">Views</a>';
+  const splitBar = nativeBar();
+  footer.append(splitBar);
+  split.append(header, footer);
+  const separate = card('article', 'user', '123');
+  const separateBar = nativeBar();
+  separate.append(separateBar);
+  feed.append(split, separate);
+  await step();
+  pair(split, splitBar, 'Sibling wrappers for the same post');
+  assert(!split.querySelector(fallback), 'No second row below split controls');
+  pair(separate, separateBar, 'Same ID rendered as a separate card');
+  const statsLink = footer.querySelector('a');
+  statsLink.href = 'https://x.com/user/status/999/analytics';
+  await step();
+  assert(!split.querySelector(authored), 'Sibling analytics must agree with timestamp');
+  statsLink.href = 'https://x.com/user/status/123/analytics';
+  await step();
+  pair(split, splitBar, 'Split card recovers when links agree');
+  header.remove();
+  await step();
+  pair(split, splitBar, 'Analytics wrapper survives sibling removal');
+
+  const conflict = card('article', 'user', '123');
+  conflict.insertAdjacentHTML('afterbegin', '<a href="https://x.com/user">User</a>');
+  const views = document.createElement('a');
+  views.href = 'https://x.com/other/status/999/analytics';
+  const conflictBar = nativeBar();
+  conflict.append(views, conflictBar);
+  feed.append(conflict);
+  await step();
+  assert(!conflict.querySelector(authored), 'Conflicting timestamp and analytics must not bind');
+  views.href = 'https://x.com/user/status/123/analytics';
+  await step();
+  pair(conflict, conflictBar, 'Consistent links after redraw');
+  assert(conflict.querySelector('[data-x-mp4-download-key]').dataset.xMp4DownloadKey === 'x:123', 'Correct ID');
+
   const copy = home.querySelector(authored);
   const homeBar = nativeBar();
   homeInner.append(homeBar);

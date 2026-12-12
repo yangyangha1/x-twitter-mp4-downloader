@@ -28,7 +28,7 @@ let mediaResponse;
 
 
 const context = vm.createContext({
-  TextEncoder, TextDecoder, URL, AbortSignal,
+  TextEncoder, TextDecoder, URL, AbortSignal, AbortController, setTimeout, clearTimeout,
   location: { hostname: 'weibo.com', origin: 'https://weibo.com' },
   document: {
     getElementById: () => null, createElement: () => ({}), head: { appendChild() {} }
@@ -74,9 +74,9 @@ const source = fs.readFileSync(__dirname + '/x-twitter-mp4-downloader.user.js', 
   });
   assert.equal(typeof observe, 'function');
   errorPanels = [];
-  observe([{ target: body, addedNodes: [] }]);
+  observe([{ target: body, addedNodes: [], removedNodes: [] }]);
   errorPanels = [errorPanel];
-  observe([{ target: body, addedNodes: [] }]);
+  observe([{ target: body, addedNodes: [], removedNodes: [] }]);
   assert.equal(pageLocation.href, href);
 }
 
@@ -173,6 +173,14 @@ const names = r => Array.from(r.media, x => [x.url, x.extension, x.index]);
   } });
   assert.equal(ordered.media[0].extension, '.png');
   assert.equal(ordered.total, 3);
+  const missing = collectWeiboMedia({ pic_ids: ['a', 'b'], pic_infos: { b: { url: image } } });
+  assert.equal(missing.total, 2);
+  assert.equal(missing.failures[0].index, 0);
+  assert.equal(missing.media[0].index, 1);
+  const recovered = collectWeiboMedia({ pic_ids: ['a', 'b'], pic_infos: { b: { url: image } },
+    pics: [{ pid: 'a', url: 'https://wx1.sinaimg.cn/large/another.png' }] });
+  assert.equal(recovered.media.length, 2);
+  assert.equal(recovered.media[0].extension, '.png');
   const videoOnly = collectWeiboMedia({ page_info: { type: 'video', media_info: playback } });
   assert.deepEqual(names(videoOnly), [[video, '.mp4', 0]]);
   const extless = collectWeiboMedia({ page_info: { type: 'video', media_info: {

@@ -71,6 +71,13 @@ const links = result => Array.from(result.media, x => x.url);
   assert.deepEqual(downloads.map(d => d.name), ['测试作者@author-轮播正文-1.jpg', '测试作者@author-轮播正文-2.mp4']);
   assert.deepEqual(downloads.map(d => d.url), [photoHigh, videoUrl]);
   assert.ok(downloads.every(d => d.mode === 'browser' && !d.onprogress));
+  scripts = [{ shaped: carousel }];
+  const newVideo = videoUrl + '&renewed=1';
+  response = { items: [{ ...carousel, carousel_media: [carousel.carousel_media[0],
+    { ...reel, video_versions: [{ url: newVideo }] }] }] };
+  const refreshed = await resolveMedia(ref, true);
+  assert.equal(refreshed.media[1].url, newVideo, 'Retry refreshes even a complete embedded carousel');
+  scripts = [];
   response = { items: [{ ...carousel, code: 'different' }] };
   await assert.rejects(fetchInstagramMedia(ref), /没有返回对应帖子/);
   response = { items: [{ ...carousel, code: undefined, pk: numeric, carousel_media: [carousel.carousel_media[0]] }] };

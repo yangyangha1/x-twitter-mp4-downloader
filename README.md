@@ -1,16 +1,16 @@
 # X/Twitter MP4 Downloader
 
-Tampermonkey userscript for X/Twitter, Weibo and Instagram posts with videos or images. It adds a copy-link button and a download button to each post's action bar. Current version: **1.10.7**.
+Tampermonkey userscript for X/Twitter, Weibo and Instagram posts with videos or images. It adds a copy-link button and a download button to each post's action bar. Current version: **1.11.0**.
 
 ## Features
 
 - Queries the FxTwitter v2 status and conversation endpoints in parallel. If both fail, it tries the legacy ID, X embed and legacy author endpoints. Only media from the requested post ID is accepted. Restricted, deleted or unavailable posts can still fail.
-- On X, chooses MP4 quality by height (including dimensions in the URL), then bitrate. Across supported sites, copying and downloading share pending requests and a five-minute cache of complete results.
-- Copies **all video and image links**, one link per line (CRLF). The button keeps showing `已复制` after success and remains available for another click.
+- On X, chooses MP4 quality by height (including dimensions in the URL), then bitrate. Duplicate media count once for filenames and completion. The script shares pending lookups and caches complete results for five minutes. Instagram copy and retry actions and Weibo downloads request fresh metadata.
+- Copies video and image links on X and Instagram, one link per line (CRLF). Weibo copies the post URL. The copy button briefly shows the result and remains available for another click.
 - Downloads the supported direct videos and images in a post. X uses the highest available MP4; Weibo prefers the site-provided playback ordering and original images.
 - On X and Instagram, submits media URLs and filenames to Chrome through Tampermonkey in Browser API download mode. Chrome alone transfers the files and reports progress or completion. The script reports lookup and download configuration errors; it does not buffer, cancel, or retry a Chrome-managed transfer. After Chrome reports all media in a batch complete, the download icon changes to a check mark until the page is refreshed.
 - Supports `x.com`, `twitter.com`, `weibo.com`, `www.weibo.com`, `instagram.com`, and `www.instagram.com` on desktop. The buttons follow dynamically loaded posts.
-- Keeps one button pair per rendered post, including when X nests two post wrappers, and restores the pair after an action-bar redraw. If a post is identifiable but the bar is missing, the buttons can appear below the post until the bar returns, except inside Weibo overlays.
+- Keeps one button pair per rendered post, including nested or sibling wrappers within an X card. Conflicting timestamp and analytics IDs suppress the controls until the card is consistent. If the bar is missing, buttons can appear below the post until the bar returns, except inside Weibo overlays.
 
 ## Install
 
@@ -23,11 +23,15 @@ The script includes explicit `@updateURL` and `@downloadURL` links to the GitHub
 
 ## Copy and download controls
 
-- X and Instagram copy media URLs in their original order, one per line. Instagram refreshes its source metadata, preserves signed query parameters, and checks for blocked responses. The source may expire.
+- When a batch reports errors, click the download button to retry only the failed items. The page remembers outstanding, completed and failed items through card redraws. A late failure from another file remains eligible for the next retry. Reloading the page clears this state.
+- X and Instagram copy media URLs in their original order, one per line. Instagram preserves signed query parameters and uses a verified alternative for subsequent downloads when the original URL fails. An explicit retry refreshes the metadata and checks the failed items again. Signed links may expire.
 - Weibo copies the canonical URL of the selected post (not an expiring CDN URL). No network request is needed for this copy action. Weibo video overlays can display the player and post in separate panes. A Weibo overlay only gets buttons when the post and its own action bar can be identified. The script does not redirect or replace Weibo's native overlay or expand behavior. A broken native overlay is left as-is.
 - The control keeps the same size in every state: progress, handoff, completion, or retry. Hover or focus to see more detail. The green check resets on refresh. For X and Instagram, it means Chrome confirmed completion of every item. For Weibo, it means every file was handed to Chrome; use the browser's Downloads list to check the actual result.
 
 ## Weibo
+
+- The player and post toolbar can appear in either order. Controls update when the viewer opens, changes or closes.
+- Missing picture details keep their original position and are reported for retry. After 45 seconds without data, the script aborts the stalled media request and tries another available source. Click the busy download button during a transfer to cancel the remaining Weibo requests. Files already handed to Chrome are unaffected.
 
 - Go to a media post on desktop Weibo. On click, the script reads the clicked post from Weibo’s own same-origin post endpoint, as the browser’s existing Weibo session permits. It never sends Weibo login credentials to a third-party resolver or fetches the timeline in the background.
 - Downloads original images when available, direct videos, mixed posts and live-photo motion files. For a repost, it uses the quoted post's media and author. No segmented stream assembly, search/mobile page integration, or video cover downloading. Weibo shows native-style text actions (链接 / 下载) in one action-bar slot. Its media servers can reject a request that omits the Weibo page referrer. Weibo now fetches each media response from the page, validates that it is media, then passes a named browser object URL to Chrome. The file is collected before Chrome starts saving it; this matches the reference extension’s transfer approach and applies only to Weibo. Chrome’s download list is the source of truth for completion. The numeric account ID follows `@`.
@@ -70,4 +74,14 @@ The helper only proposes a filename for tagged Tampermonkey downloads from the t
 
 ## Check
 
-Run `node test-media.cjs`, `node test-weibo.cjs`, `node test-instagram.cjs` and `node test-filename-helper.cjs` for offline regressions. The former tests lookup, filename generation and handoff parameters, not Chrome disk output. Serve this directory locally and open `test-buttons.html` in Chrome for the DOM regression (Home, Discover More, post detail, and redraw fixtures).
+Run the offline JavaScript tests with Node.js.
+
+```sh
+node test-media.cjs
+node test-weibo.cjs
+node test-instagram.cjs
+node test-external-links.cjs
+node test-filename-helper.cjs
+```
+
+Open `test-buttons.html` in Chrome for the X layout tests. To run all browser fixtures, use `python test-browser.py` in an environment with Python Playwright and Chrome. It uses isolated local fixtures, intercepts requests and simulates Tampermonkey callbacks. It checks Instagram link selection and retries, Weibo viewer changes, missing photos, timeouts, fallback, cancellation and Chrome's suggested filename for a synthetic Weibo file. Actual X filenames still depend on the installed extensions and Chrome settings.
