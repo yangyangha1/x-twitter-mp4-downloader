@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         X/Twitter MP4 direct links + download
 // @namespace    local.codex
-// @version      1.10.1
+// @version      1.10.2
 // @updateURL    https://raw.githubusercontent.com/yangyangha1/x-twitter-mp4-downloader/main/x-twitter-mp4-downloader.user.js
 // @downloadURL  https://raw.githubusercontent.com/yangyangha1/x-twitter-mp4-downloader/main/x-twitter-mp4-downloader.user.js
 // @description  Copy media links or download images and videos from X/Twitter, Weibo and Instagram posts.
@@ -837,65 +837,57 @@
     return wrapper;
   }
 
-  // Weibo may serve an HTML denial page to requests without a page referrer.
-  // Probe metadata only before letting Chrome submit a direct download.
-  function directWeiboFile(item) {
-    return new Promise(resolve => {
-      try {
-        GM_xmlhttpRequest({
-          method: 'HEAD', url: item.url, anonymous: true, timeout: 4000,
-          onload(response) {
-            try {
-              const type = response.responseHeaders?.match(/^content-type:\s*([^\r\n;]+)/im)?.[1];
-              resolve(response.status >= 200 && response.status < 300 &&
-                !!weiboMediaUrl(response.finalUrl || item.url) && weiboResponseType(type, item.extension));
-            } catch { resolve(false); }
-          },
-          onerror: () => resolve(false), ontimeout: () => resolve(false), onabort: () => resolve(false)
-        });
-      } catch { resolve(false); }
-    });
-  }
-
   function weiboResponseType(type, extension) {
-    const MIME = String(type || '').split(';')[0].trim().toLowerCase();
-    if (extension === '.mov') return MIME === 'video/quicktime' || MIME === 'video/mp4';
-    if (/^\.(mp4|m4v|webm)$/.test(extension)) return /^video\/(mp4|x-m4v|webm)$/.test(MIME);
-    return /^image\/(jpeg|jpg|png|gif|webp|avif)$/.test(MIME);
+    const mime = String(type || '').split(';')[0].trim().toLowerCase();
+    const expected = {
+      '.mp4': ['video/mp4'], '.m4v': ['video/mp4', 'video/x-m4v'],
+      '.mov': ['video/quicktime', 'video/mp4'], '.webm': ['video/webm'],
+      '.jpg': ['image/jpeg', 'image/jpg'], '.jpeg': ['image/jpeg', 'image/jpg'],
+      '.png': ['image/png'], '.gif': ['image/gif'], '.webp': ['image/webp'], '.avif': ['image/avif']
+    }[extension];
+    return expected?.includes(mime) === true;
   }
 
   const fileNameFor = (result, item) => buildFilename(result.ref, result.text, result.authorName,
     result.authorHandle, item.extension, item.index, result.total);
 
-  function pickWeiboFiles(result, list) {
-    if (list.length === 1) return window.showSaveFilePicker({ suggestedName: fileNameFor(result, list[0]) });
-    return window.showDirectoryPicker({ mode: 'readwrite' });
-  }
-
-  async function saveWeiboStream(item, file) {
+  async function getWeiboBlob(item) {
+    if (!weiboMediaUrl(item.url)) throw new Error('不是微博媒体地址');
     const response = await fetch(item.url, {
-      credentials: 'omit', redirect: 'error', referrerPolicy: 'strict-origin-when-cross-origin'
+      credentials: 'omit', redirect: 'error',
+      referrerPolicy: 'strict-origin-when-cross-origin'
     });
-    if (!response.ok || !response.body || !weiboResponseType(response.headers.get('content-type'), item.extension)) {
+    if (!response.ok || response.status === 206 || !weiboResponseType(response.headers.get('content-type'), item.extension)) {
       await response.body?.cancel();
-      throw new Error('微博媒体服务器没有返回原文件（HTTP ' + response.status + '）');
+      throw new Error('微博没有返回完整的原文件（HTTP ' + response.status + '）');
     }
-    // Native streaming file writer: never accumulate the whole video in memory.
-    let output;
-    try { output = await file.createWritable(); } catch (error) { await response.body.cancel(); throw error; }
-    await response.body.pipeTo(output);
+    const blob = await response.blob();
+    const bytes = new Uint8Array(await blob.slice(0, 24).arrayBuffer());
+    if (bytes.length < 12 || /^\s*</.test(new TextDecoder().decode(bytes))) {
+      throw new Error('微博返回的不是媒体文件');
+    }
+    if (/^\.(mp4|m4v)$/.test(item.extension) &&
+        String.fromCharCode(...bytes.slice(4, 8)) !== 'ftyp') {
+      throw new Error('微博返回的不是有效的 MP4 文件');
+    }
+    return blob;
   }
 
-  async function createUniqueWeiboFile(directory, name) {
-    const dot = name.lastIndexOf('.');
-    for (let n = 0; n < 1000; n++) {
-      const candidate = n ? name.slice(0, dot) + ' (' + n + ')' + name.slice(dot) : name;
-      try { await directory.getFileHandle(candidate); } catch (error) {
-        if (error.name === 'NotFoundError') return directory.getFileHandle(candidate, { create: true });
-        if (error.name !== 'TypeMismatchError') throw error;
-      }
+  async function downloadWeiboFile(result, item) {
+    // This is deliberately Weibo-only: collect the response in the page's browser
+    // context (the same transfer approach as the reference extension), then save
+    // the Blob with a named anchor. Do not register a second download by CDN URL.
+    const blob = await getWeiboBlob(item);
+    const objectUrl = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = objectUrl;
+    anchor.download = fileNameFor(result, item);
+    anchor.hidden = true;
+    document.body.appendChild(anchor);
+    try { anchor.click(); } finally {
+      anchor.remove();
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 15000);
     }
-    throw new Error('同名文件过多，请换一个目录');
   }
 
   function submitDownloads(result, retry, onUnavailable, onComplete = () => {}) {
@@ -928,8 +920,6 @@
           onerror({ error } = {}) {
             if (['not_enabled', 'not_whitelisted', 'not_permitted', 'not_supported'].includes(error)) {
               onUnavailable({ index: item.index, message: '请检查油猴下载权限及扩展名白名单（' + error + '）' });
-            } else if (result.ref.site === 'weibo' && error === 'not_succeeded') {
-              onUnavailable({ index: item.index, message: 'Chrome 未能直接下载，可选保存位置后用微博页面保存', streamFallback: true });
             }
           }
         });
@@ -1069,12 +1059,6 @@
     let retry = null;
     let previousResult;
     let attempt = 0;
-    const streamItems = new Map();
-    let streamResult;
-    function setStreamLabel() {
-      status.textContent = '保存文件';
-      downloadButton.title = '微博限制浏览器直下，点击选择保存位置';
-    }
     function completeItem(submitted, index) {
       submitted.done.add(index);
       if (submitted.count < 1 || submitted.done.size !== submitted.count || completedPosts.has(ref.id)) return;
@@ -1089,50 +1073,12 @@
       event.stopPropagation();
       clearTimeout(resetDownload);
       downloadButton.disabled = true;
-      if (isWeibo && streamItems.size) {
-        try {
-          if (typeof window.showSaveFilePicker !== 'function' || typeof window.showDirectoryPicker !== 'function')
-            throw new Error('请使用支持选择保存位置的桌面 Chrome 或 Edge');
-          const selected = [...streamItems.values()];
-          const handle = await pickWeiboFiles(streamResult, selected);
-          // Refresh signed URLs after the picker closes; reuse the original names.
-          const fresh = await resolveMedia(ref, true);
-          if (fresh.total !== streamResult.total) throw new Error('微博媒体已变化，请刷新帖子');
-          for (const item of selected) {
-            const replacement = fresh.media.find(x => x.index === item.index && x.extension === item.extension);
-            if (!replacement) throw new Error('重新解析微博后未找到此文件');
-            status.textContent = '保存中…';
-            const file = selected.length === 1 ? handle : await createUniqueWeiboFile(handle, fileNameFor(streamResult, item));
-            await saveWeiboStream(replacement, file);
-            streamItems.delete(item.index);
-            completeItem(batch, item.index);
-          }
-          status.textContent = '下载';
-          downloadButton.title = '下载全部视频和图片';
-        } catch (error) {
-          setStreamLabel();
-          if (error.name !== 'AbortError') {
-            status.textContent = '重试保存';
-            downloadButton.title = error.message;
-          }
-        } finally { downloadButton.disabled = false; }
-        return;
-      }
       const currentAttempt = ++attempt;
       downloadButton.style.color = '';
       status.textContent = '解析…';
       const failures = new Map();
       function showFailure(item) {
         if (currentAttempt !== attempt) return;
-        if (isWeibo && item.streamFallback && streamResult) {
-          const file = streamResult.media.find(x => x.index === item.index);
-          if (file) {
-            streamItems.set(file.index, file);
-            clearTimeout(resetDownload);
-            setStreamLabel();
-            return;
-          }
-        }
         failures.set(item.index, item);
         retry = new Set(failures.keys());
         clearTimeout(resetDownload);
@@ -1151,26 +1097,25 @@
         retry = null;
         if (!selection || !batch) batch = { count: result.total, done: new Set() };
         const submitted = batch;
-        let direct = result;
         if (isWeibo) {
-          streamResult = result;
           const candidates = result.media.filter(item => !selection || selection.has(item.index));
-          const allowed = await Promise.all(candidates.map(directWeiboFile));
-          for (let i = 0; i < candidates.length; i++) {
-            if (!allowed[i]) streamItems.set(candidates[i].index, candidates[i]);
+          const unresolved = result.failures.filter(item => !selection || selection.has(item.index));
+          unresolved.forEach(showFailure);
+          const missing = selection ? [...selection].filter(index =>
+            !candidates.some(item => item.index === index) && !unresolved.some(item => item.index === index)) : [];
+          missing.forEach(index => showFailure({ index, message: '重新解析后未找到此项' }));
+          let attempted = 0;
+          for (const item of candidates) {
+            status.textContent = '下载 ' + (++attempted) + '/' + candidates.length;
+            try { await downloadWeiboFile(result, item); }
+            catch (error) { showFailure({ index: item.index, message: error.message }); }
           }
-          direct = { ...result, media: candidates.filter((_, i) => allowed[i]) };
-        }
-        const directSelection = isWeibo && selection ? new Set([...selection].filter(index => !streamItems.has(index))) : selection;
-        if (direct.media.length || direct.failures.length) {
-          submitDownloads(direct, directSelection, showFailure, index => completeItem(submitted, index)).forEach(showFailure);
-        }
-        if (streamItems.size) {
-          setStreamLabel();
-          return;
+          if (failures.size) status.textContent = '重试';
+        } else {
+          submitDownloads(result, selection, showFailure, index => completeItem(submitted, index)).forEach(showFailure);
         }
         if (!failures.size) {
-          status.textContent = '已请求';
+          status.textContent = isWeibo ? '已交给浏览器' : '已请求';
           downloadButton.title = '请在浏览器下载列表查看';
           resetDownload = setTimeout(() => {
             status.textContent = isWeibo ? '下载' : '';
