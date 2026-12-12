@@ -52,8 +52,8 @@ const context = vm.createContext({
 });
 const source = fs.readFileSync(__dirname + '/x-twitter-mp4-downloader.user.js', 'utf8');
 vm.runInContext(source.replace('  const initial = new Set();',
-  '  globalThis.api = { getWeiboReference, collectWeiboMedia, fetchWeiboMedia, resolveMedia, submitDownloads, getWeiboBlob }; return;'), context);
-const { getWeiboReference, collectWeiboMedia, fetchWeiboMedia, resolveMedia, submitDownloads, getWeiboBlob } = context.api;
+  '  globalThis.api = { getWeiboReference, getWeiboActionBar, collectWeiboMedia, fetchWeiboMedia, resolveMedia, submitDownloads, getWeiboBlob }; return;'), context);
+const { getWeiboReference, getWeiboActionBar, collectWeiboMedia, fetchWeiboMedia, resolveMedia, submitDownloads, getWeiboBlob } = context.api;
 const names = r => Array.from(r.media, x => [x.url, x.extension, x.index]);
 
 (async () => {
@@ -64,6 +64,25 @@ const names = r => Array.from(r.media, x => [x.url, x.extension, x.index]);
     ]
   };
   assert.equal(getWeiboReference(article).id, id);
+  // The right-side share lane and the left engagement cluster sit in one
+  // outer layout; the userscript belongs inside the actual engagement row.
+  const flex = native => ({ matches: () => true, querySelector: () => native });
+  const repost = flex(true), comment = flex(true), like = flex(true), share = flex(false);
+  const row = { children: [repost, comment, like] };
+  const shell = { children: [flex(true), share] };
+  const legacyToolbar = {};
+  const footer = {
+    closest(selector) { return selector === 'article' ? article : null; },
+    querySelectorAll(selector) { return selector === '.woo-box-flex' ? [shell, row] : []; },
+    querySelector: () => null
+  };
+  article.querySelectorAll = () => [footer];
+  assert.equal(getWeiboActionBar(article), row);
+  footer.querySelectorAll = () => [];
+  footer.querySelector = () => legacyToolbar;
+  assert.equal(getWeiboActionBar(article), legacyToolbar);
+  footer.querySelector = () => null;
+  assert.equal(getWeiboActionBar(article), null); // not the raw, stacked <footer>
   assert.equal(requests.length, 0);
   assert.deepEqual(names(collectWeiboMedia(sample)), [[image, '.jpg', 0], [motion, '.mov', 1], [video, '.mp4', 2]]);
   const ordered = collectWeiboMedia({ pic_ids: ['b', 'a'], pic_infos: {

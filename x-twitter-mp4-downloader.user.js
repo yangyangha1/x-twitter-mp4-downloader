@@ -116,17 +116,18 @@
       justify-content: center;
       gap: 10px;
       min-width: max-content;
+      white-space: nowrap;
     }
 
     .x-mp4-weibo-slot .x-mp4-button {
-      color: inherit;
+      color: var(--w-sub, #808080);
       background: transparent;
       border-radius: 0;
       height: auto;
       min-height: 28px;
       font: inherit;
-      font-size: 12px;
-      line-height: normal;
+      font-size: 14px;
+      line-height: 1;
       padding: 0;
     }
 
@@ -430,12 +431,22 @@
   function getWeiboActionBar(article) {
     for (const footer of article.querySelectorAll('footer')) {
       if (footer.closest(postSelector) !== article || footer.closest(quoteSelector)) continue;
-      // New Weibo uses build-specific class suffixes; avoid depending on them.
+      // The detail footer has separate children for engagements and share.
+      // Recognize the engagement row by native icon names on distinct flex items;
+      // the outer layout also contains these icons, but clustered inside one item.
+      const nativeAction = '.woo-font--retweet, .woo-font--comment, .woo-like-main';
+      for (const row of footer.querySelectorAll('.woo-box-flex')) {
+        const nativeItems = [...row.children].filter(item =>
+          item.matches('.woo-box-item-flex') && item.querySelector(nativeAction));
+        if (nativeItems.length >= 2) return row;
+      }
+      // Older / feed layouts use toolbar wrappers with build-specific suffixes.
       for (const button of footer.querySelectorAll('button[class*="toolbar_"], [role="button"][class*="toolbar_"]')) {
         const item = button.closest('[class*="toolbar_item"], .woo-box-item-flex');
         if (item?.parentElement && !item.closest('.x-mp4-weibo-slot') && footer.contains(item.parentElement)) return item.parentElement;
       }
-      return footer.querySelector('[role="toolbar"], [class*="toolbar_wrap"], [class*="toolbar_"] .woo-box-flex') || footer;
+      const explicit = footer.querySelector('[role="toolbar"], [class*="toolbar_wrap"], [class*="toolbar_"] .woo-box-flex');
+      if (explicit) return explicit;
     }
     return null;
   }
