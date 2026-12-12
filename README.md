@@ -1,6 +1,6 @@
 # X/Twitter MP4 Downloader
 
-Tampermonkey userscript for X/Twitter, Weibo and Instagram posts with videos or images. It adds a copy-link button and a download button to each post's action bar. Current version: **1.10.3**.
+Tampermonkey userscript for X/Twitter, Weibo and Instagram posts with videos or images. It adds a copy-link button and a download button to each post's action bar. Current version: **1.10.4**.
 
 ## Features
 
@@ -17,15 +17,15 @@ Tampermonkey userscript for X/Twitter, Weibo and Instagram posts with videos or 
 1. Install the [Tampermonkey browser extension](https://www.tampermonkey.net/).
 2. Open [`x-twitter-mp4-downloader.user.js`](x-twitter-mp4-downloader.user.js) on GitHub and choose **Raw**; Tampermonkey will offer to install it.
 3. Confirm the updated script permissions. X metadata uses FxTwitter and the X embed fallback; Weibo and Instagram use their own sites and media hosts.
-4. Reload the relevant site in desktop Chrome. Use the link button to copy all media URLs, or the download arrow to save all media files. If the browser asks, allow multiple downloads for that site.
+4. Reload the relevant site in desktop Chrome. Use the link button to copy media URLs (or the canonical post URL on Weibo), or the download button to save all media files. If the browser asks, allow multiple downloads for that site.
 
 The script includes explicit `@updateURL` and `@downloadURL` links to the GitHub Raw file. Update checks follow your userscript manager's settings.
 
-## Copying media URLs for another site
+## Copy and download controls
 
-- The link action copies media URLs in their original order, one per line. It never substitutes a post page, player, or local blob URL for a media file.
-- Weibo and Instagram refresh their source metadata and try a short anonymous GET, without credentials or a referrer. They keep signed query parameters intact and can try another variant of the same media. Known blocked or non-media responses are not copied. Where Instagram's CDN does not expose the response to JavaScript, unverified original URLs are marked as such.
-- A working CDN URL is not permanent and may be rejected by the site that receives it. When Weibo restricts external access, download the media and use a file host you are authorized to share it from. This script does not upload or publish files.
+- X and Instagram copy media URLs in their original order, one per line. Instagram refreshes its source metadata, preserves signed query parameters, and checks for blocked responses. The source may expire.
+- Weibo copies the canonical URL of the selected post (not an expiring CDN URL). No network request is needed for this copy action. If Weibo's numeric-link overlay fails with its native error, the script opens the corresponding original detail page.
+- The control keeps the same size in every state: progress, handoff, completion, or retry. Hover or focus to see more detail. A green check for a download means the browser confirmed completion of every item; it resets on refresh. When Weibo has to use a named browser object link that provides no completion callback, the control reports handoff instead and the browser's Downloads list shows the actual result.
 
 ## Weibo
 

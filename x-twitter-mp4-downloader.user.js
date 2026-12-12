@@ -40,6 +40,7 @@
   const controls = new WeakMap();
   // In-memory only: a new page load starts with no completion marks.
   const completedPosts = new Set();
+  const downloadStatus = new Map();
 
   if (document.getElementById('x-mp4-downloader-style')) return;
   const style = document.createElement('style');
@@ -65,7 +66,7 @@
     [data-x-mp4-fallback] {
       display: flex;
       justify-content: flex-end;
-      gap: 12px;
+      gap: clamp(.3em, 1.2vw, .75em);
       width: 100%;
     }
 
@@ -84,7 +85,8 @@
     }
 
     .x-mp4-button {
-      appearance: none !important;
+      --x-mp4-icon: 1.45em;
+      appearance: none;
       background: transparent;
       border: 0;
       border-radius: 9999px;
@@ -93,74 +95,84 @@
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      gap: 4px;
-      height: 34px;
+      gap: .32em;
+      min-block-size: 2.55em;
       margin: 0;
-      padding: 0 4px;
+      padding-inline: .25em;
       font: inherit;
       font-size: 12px;
       font-weight: 400;
       line-height: 1;
-      transition: background-color 0.15s ease, color 0.15s ease, opacity 0.15s ease;
+      white-space: nowrap;
     }
 
-    .x-mp4-button:hover {
+    .x-mp4-button:hover,
+    .x-mp4-button:focus-visible {
       color: rgb(29, 155, 240);
       background: rgba(29, 155, 240, 0.1);
     }
 
-    .x-mp4-weibo-slot {
-      display: flex;
-      flex: 1 1 0%;
+    .x-mp4-pair {
+      display: inline-flex;
+      flex: 0 0 auto;
       align-items: center;
       justify-content: center;
-      gap: 10px;
-      min-width: max-content;
+      gap: clamp(.3em, 1.2vw, .75em);
+      min-inline-size: max-content;
       white-space: nowrap;
     }
 
-    .x-mp4-weibo-slot .x-mp4-button {
+    .x-mp4-weibo-slot { flex: 1 1 0%; }
+
+    .x-mp4-button[data-x-mp4-site="weibo"] {
+      --x-mp4-icon: 1.12em;
       color: var(--w-sub, #808080);
       background: transparent;
       border-radius: 0;
-      height: auto;
-      min-height: 28px;
-      font: inherit;
+      min-block-size: 2em;
       font-size: 14px;
-      line-height: 1;
-      padding: 0;
     }
 
-    .x-mp4-weibo-slot .x-mp4-button:hover {
+    .x-mp4-button[data-x-mp4-site="weibo"]:is(:hover, :focus-visible) {
       color: var(--w-brand, #ff8200);
       background: transparent;
     }
 
-    .x-mp4-button:disabled {
-      cursor: default;
+    .x-mp4-button[data-x-mp4-site="instagram"] {
+      --x-mp4-icon: 1.45em;
+      color: var(--ig-primary-text, currentColor);
+      background: transparent;
+      min-block-size: 2em;
+      font-size: 1rem;
     }
 
-    .x-mp4-button:has([data-x-mp4-download-complete]:not(:empty)) > svg {
-      display: none !important;
+    .x-mp4-button[data-x-mp4-site="instagram"]:is(:hover, :focus-visible) {
+      opacity: .7;
     }
 
-    [data-x-mp4-download-complete]:not(:empty) {
-      color: rgb(0, 160, 105);
-      font-size: 16px;
-      line-height: 1;
+    .x-mp4-button:disabled { cursor: default; }
+    .x-mp4-button > svg {
+      inline-size: var(--x-mp4-icon);
+      block-size: var(--x-mp4-icon);
+      flex: none;
     }
-
-    [data-x-mp4-download-complete]:empty {
-      display: none;
+    .x-mp4-button[data-x-mp4-state="success"] > svg { color: #009a67; }
+    .x-mp4-button[data-x-mp4-state="error"] > svg { color: #d94c4c; }
+    .x-mp4-button[data-x-mp4-state="partial"] > svg { color: #ad6900; }
+    .x-mp4-button[data-x-mp4-state="busy"] > svg {
+      animation: x-mp4-spin .9s linear infinite;
     }
-
-    .x-mp4-button.x-mp4-copied,
-    .x-mp4-button.x-mp4-copied:hover {
-      color: rgb(0, 186, 124);
+    @keyframes x-mp4-spin { to { transform: rotate(1turn); } }
+    @media (prefers-reduced-motion: reduce) {
+      .x-mp4-button[data-x-mp4-state="busy"] > svg { animation: none; }
     }
-
-    .x-mp4-button.x-mp4-copied:hover {
-      background: rgba(0, 186, 124, 0.1);
+    .x-mp4-a11y {
+      position: absolute;
+      inline-size: 1px;
+      block-size: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
     }
   `;
   document.head.appendChild(style);
@@ -850,6 +862,26 @@
     return svg;
   }
 
+  const buttonPaths = {
+    link: 'M15 8V6.5A2.5 2.5 0 0 0 12.5 4h-6A2.5 2.5 0 0 0 4 6.5v6A2.5 2.5 0 0 0 6.5 15H8 M10.5 8h7A2.5 2.5 0 0 1 20 10.5v7a2.5 2.5 0 0 1-2.5 2.5h-7A2.5 2.5 0 0 1 8 17.5v-7A2.5 2.5 0 0 1 10.5 8z',
+    download: 'M12 3v12 M7.5 10.5 12 15l4.5-4.5 M5 20h14',
+    busy: 'M20 12a8 8 0 1 1-8-8',
+    sent: 'M12 3v11 M8 10l4 4 4-4 M4 16v4h16v-4',
+    success: 'M5 12l4 4L19 6',
+    error: 'M12 8v5 M12 16h.01 M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0',
+    partial: 'M12 8v5 M12 16h.01 M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0'
+  };
+
+  function paintAction(button, state, message, idleIcon) {
+    button.dataset.xMp4State = state;
+    button.querySelector('svg path').setAttribute('d', buttonPaths[state === 'idle' ? idleIcon : state]);
+    button.title = message;
+    button.setAttribute('aria-description', message);
+    button.setAttribute('aria-busy', String(state === 'busy'));
+    const marker = button.querySelector('[data-x-mp4-download-complete]');
+    if (marker) marker.textContent = state === 'success' ? '√' : '';
+  }
+
   function createActionItem() {
     const wrapper = document.createElement('div');
     wrapper.className = 'x-mp4-action-item';
@@ -992,19 +1024,20 @@
     }
   }
 
-  function submitWeiboBlob(result, item, blob, onComplete, onError) {
+  function submitWeiboBlob(result, item, blob, onComplete, onError, onUntracked) {
     // The blob contains bytes already retrieved in Weibo's page context.
     // Never submit the CDN URL again or guess completion from the fetch.
-    function fallback() { saveWeiboAnchor(result, item, blob); return false; }
+    function fallback() { saveWeiboAnchor(result, item, blob); onUntracked(); }
     if (typeof GM_download !== 'function' || GM_info.downloadMode !== 'browser') return fallback();
     try {
       GM_download({
         url: blob, name: fileNameFor(result, item), mode: 'browser', saveAs: false, conflictAction: 'uniquify',
         onload: onComplete,
-        onerror({ error, details } = {}) {
-          if (['not_supported', 'not_enabled', 'not_permitted', 'not_whitelisted'].includes(error)) {
+        onerror({ error } = {}) {
+          if (['unknown', 'unknown error', 'not_supported', 'not_enabled', 'not_permitted', 'not_whitelisted'].includes(error)) {
+            // No browser download ID was allocated, so a named anchor does not duplicate it.
             try { fallback(); } catch (e) { onError(e.message); }
-          } else onError('下载错误：' + error + ' ' + JSON.stringify(details));
+          } else onError('浏览器下载未完成，请在下载列表确认');
         }
       });
       return true;
@@ -1013,9 +1046,9 @@
     }
   }
 
-  async function downloadWeiboFile(result, item, onComplete, onError) {
+  async function downloadWeiboFile(result, item, onComplete, onError, onUntracked) {
     const blob = await getWeiboBlob(item);
-    return submitWeiboBlob(result, item, blob, onComplete, onError);
+    return submitWeiboBlob(result, item, blob, onComplete, onError, onUntracked);
   }
 
   function submitDownloads(result, retry, onUnavailable, onComplete = () => {}) {
@@ -1048,6 +1081,8 @@
           onerror({ error } = {}) {
             if (['not_enabled', 'not_whitelisted', 'not_permitted', 'not_supported'].includes(error)) {
               onUnavailable({ index: item.index, message: '请检查油猴下载权限及扩展名白名单（' + error + '）' });
+            } else if (error) {
+              onUnavailable({ index: item.index, message: '浏览器报告下载未完成，可在下载列表查看' });
             }
           }
         });
@@ -1093,8 +1128,11 @@
     }
     if (!ref) return;
     const isWeibo = ref.site === 'weibo';
-    const validateExternal = isWeibo || ref.site === 'instagram';
-    const copyHint = validateExternal ? '复制可外用的媒体直链，每行一个（原站可能让地址失效）' : '复制全部视频和图片链接，每行一个';
+    const isInstagram = ref.site === 'instagram';
+    const site = ref.site || 'x';
+    const key = site + ':' + ref.id;
+    const copyHint = isWeibo ? '复制微博帖子链接' : '复制全部视频和图片直链，每行一个';
+    const downloadHint = '下载全部视频和图片';
     article.dataset.xMp4Current = '1';
     const current = controls.get(article);
     if (current) {
@@ -1119,119 +1157,103 @@
       if (!ref.site) bar.dataset.xMp4Group = '1';
     } else article.appendChild(fallback);
 
-    const copyWrapper = createActionItem();
-    const copyButton = document.createElement('button');
-    copyButton.type = 'button';
-    copyButton.className = 'x-mp4-button';
-    copyButton.setAttribute('aria-label', '复制全部媒体链接');
-    copyButton.title = copyHint;
-    const copyIcon = createSvgIcon(
-      'M15 8V6.5A2.5 2.5 0 0 0 12.5 4h-6A2.5 2.5 0 0 0 4 6.5v6A2.5 2.5 0 0 0 6.5 15H8 M10.5 8h7A2.5 2.5 0 0 1 20 10.5v7a2.5 2.5 0 0 1-2.5 2.5h-7A2.5 2.5 0 0 1 8 17.5v-7A2.5 2.5 0 0 1 10.5 8z',
-      17
-    );
-    const copyLabel = document.createElement('span');
-    copyLabel.textContent = '链接';
-    if (!isWeibo) copyButton.append(copyIcon);
-    copyButton.append(copyLabel);
-    copyWrapper.appendChild(copyButton);
+    function makeButton(wrapper, label, accessible, icon) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'x-mp4-button';
+      button.dataset.xMp4Site = site;
+      button.setAttribute('aria-label', accessible);
+      button.appendChild(createSvgIcon(buttonPaths[icon]));
+      if (label) {
+        const labelElement = document.createElement('span');
+        labelElement.textContent = label;
+        button.appendChild(labelElement);
+      }
+      wrapper.appendChild(button);
+      return button;
+    }
 
-    let hasCopied = false;
-    let copyStatusTimer;
+    const copyWrapper = createActionItem();
+    const copyButton = makeButton(copyWrapper, isInstagram ? '' : '链接',
+      isWeibo ? copyHint : '复制全部媒体链接', 'link');
+    paintAction(copyButton, 'idle', copyHint, 'link');
+    let copyTimer;
     copyButton.addEventListener('click', async event => {
       event.preventDefault();
       event.stopPropagation();
-      clearTimeout(copyStatusTimer);
+      clearTimeout(copyTimer);
       copyButton.disabled = true;
-      copyButton.style.opacity = '0.55';
-      copyLabel.textContent = '解析…';
-
+      paintAction(copyButton, 'busy', '正在获取链接', 'link');
       try {
-        const result = await resolveMedia(ref, validateExternal);
-        if (validateExternal) copyLabel.textContent = '验证…';
-        const exterior = await externalMediaLinks(result);
-        if (!exterior.urls.length) {
-          hasCopied = false;
-          copyButton.classList.remove('x-mp4-copied');
-          copyLabel.textContent = '无可用直链';
-          copyButton.title = '剪贴板未改动。原站限制外链或地址已失效，可用「下载」保存；需外链时请用有权限的文件托管。';
-          copyStatusTimer = setTimeout(() => {
-            if (!copyButton.isConnected) return;
-            copyLabel.textContent = '链接';
-            copyButton.title = copyHint;
-          }, 6000);
-          return;
+        if (isWeibo) {
+          const link = getWeiboPermalink(ref);
+          if (!link) throw new Error('未找到这条微博的原帖链接');
+          GM_setClipboard(link, 'text');
+          paintAction(copyButton, 'success', '已复制微博帖子链接', 'link');
+        } else {
+          const result = await resolveMedia(ref, isInstagram);
+          if (isInstagram) paintAction(copyButton, 'busy', '正在检查媒体直链', 'link');
+          const exterior = await externalMediaLinks(result);
+          if (!exterior.urls.length) throw new Error('无可用直链，剪贴板未改动');
+          GM_setClipboard(exterior.urls.join('\r\n'), 'text');
+          const info = exterior.failures.length ?
+            '已复制 ' + exterior.urls.length + '/' + result.total + ' 条媒体直链。' + describeFailures(exterior.failures) :
+            '已复制 ' + exterior.urls.length + ' 条媒体直链，每行一个。';
+          paintAction(copyButton, exterior.failures.length ? 'partial' : 'success',
+            info + (exterior.unchecked ? ' ' + exterior.unchecked + ' 个原地址未能独立验证。' : ''), 'link');
         }
-        GM_setClipboard(exterior.urls.join('\r\n'), 'text');
-        hasCopied = true;
-        copyButton.classList.add('x-mp4-copied');
-        copyLabel.textContent = exterior.failures.length ? '已复制 ' + exterior.urls.length + '/' + result.total :
-          exterior.unchecked ? '已复制原地址' : '已复制';
-        copyButton.title = [
-          exterior.failures.length ? '未复制的媒体：' + describeFailures(exterior.failures) : '',
-          exterior.unchecked ? exterior.unchecked + ' 个原地址无法在当前页验证，请在目标网站试读。' : '',
-          copyHint
-        ].filter(Boolean).join('\n');
       } catch (error) {
-        copyLabel.textContent = '重试';
-        copyButton.title = error.message;
-        copyStatusTimer = setTimeout(() => {
-          if (!copyButton.isConnected) return;
-          copyLabel.textContent = hasCopied ? '已复制' : '链接';
-          copyButton.title = copyHint;
-        }, 2500);
+        paintAction(copyButton, 'error', error.message, 'link');
       } finally {
         copyButton.disabled = false;
-        copyButton.style.opacity = '1';
+        copyTimer = setTimeout(() => paintAction(copyButton, 'idle', copyHint, 'link'), 4500);
       }
     });
 
     const downloadWrapper = createActionItem();
-    const downloadButton = document.createElement('button');
-    downloadButton.type = 'button';
-    downloadButton.className = 'x-mp4-button';
-    downloadButton.setAttribute('aria-label', '下载全部媒体');
-    downloadButton.title = '下载全部视频和图片';
-    if (!isWeibo) downloadButton.appendChild(createSvgIcon('M12 3v12 M7.5 10.5 12 15l4.5-4.5 M5 20h14'));
-    downloadWrapper.appendChild(downloadButton);
-
-    const status = document.createElement('span');
-    status.textContent = isWeibo ? '下载' : '';
+    const downloadButton = makeButton(downloadWrapper, isWeibo ? '下载' : '', '下载全部媒体', 'download');
+    downloadButton.dataset.xMp4DownloadKey = key;
     const completion = document.createElement('span');
+    completion.className = 'x-mp4-a11y';
     completion.dataset.xMp4DownloadComplete = ref.id;
-    completion.setAttribute('aria-label', '全部下载完成');
-    completion.textContent = completedPosts.has(ref.id) ? '√' : '';
-    downloadButton.append(status, completion);
+    completion.setAttribute('aria-live', 'polite');
+    downloadButton.appendChild(completion);
+    const initialState = downloadStatus.get(key);
+    paintAction(downloadButton, initialState?.state || 'idle', initialState?.message || downloadHint, 'download');
+    function setDownloadState(state, message) {
+      if (state === 'idle') downloadStatus.delete(key);
+      else downloadStatus.set(key, { state, message });
+      paintAction(downloadButton, state, message, 'download');
+      for (const button of document.querySelectorAll?.('[data-x-mp4-download-key]') || []) {
+        if (button !== downloadButton && button.dataset.xMp4DownloadKey === key)
+          paintAction(button, state, message, 'download');
+      }
+    }
     let batch;
-    let resetDownload;
     let retry = null;
     let previousResult;
     let attempt = 0;
-    function completeItem(submitted, index) {
+    function recordCompletion(submitted, index) {
+      if (submitted !== batch || submitted.done.has(index)) return;
       submitted.done.add(index);
-      if (submitted.count < 1 || submitted.done.size !== submitted.count || completedPosts.has(ref.id)) return;
-      completedPosts.add(ref.id);
-      completion.textContent = '√';
-      for (const marker of document.querySelectorAll?.('[data-x-mp4-download-complete="' + ref.id + '"]') || []) {
-        marker.textContent = '√';
+      if (submitted.count > 0 && submitted.done.size === submitted.count) {
+        completedPosts.add(key);
+        setDownloadState('success', '浏览器已确认全部 ' + submitted.count + ' 项下载完成');
       }
     }
     downloadButton.addEventListener('click', async event => {
       event.preventDefault();
       event.stopPropagation();
-      clearTimeout(resetDownload);
+      if (downloadStatus.get(key)?.state === 'busy') return;
       downloadButton.disabled = true;
       const currentAttempt = ++attempt;
-      downloadButton.style.color = '';
-      status.textContent = '解析…';
+      setDownloadState('busy', '正在解析视频和图片');
       const failures = new Map();
       function showFailure(item) {
         if (currentAttempt !== attempt) return;
         failures.set(item.index, item);
         retry = new Set(failures.keys());
-        clearTimeout(resetDownload);
-        downloadButton.style.color = '#f4212e';
-        status.textContent = '重试';
-        downloadButton.title = describeFailures([...failures.values()]);
+        setDownloadState('error', '点击重试失败项目。' + describeFailures([...failures.values()]));
       }
       try {
         const needsResolution = retry && previousResult?.failures.some(item => retry.has(item.index));
@@ -1242,7 +1264,10 @@
         previousResult = result;
         const selection = retry;
         retry = null;
-        if (!selection || !batch) batch = { count: result.total, done: new Set() };
+        if (!selection || !batch) {
+          batch = { count: result.total, done: new Set(), untracked: new Set() };
+          completedPosts.delete(key);
+        }
         const submitted = batch;
         if (isWeibo) {
           const candidates = result.media.filter(item => !selection || selection.has(item.index));
@@ -1253,33 +1278,36 @@
           missing.forEach(index => showFailure({ index, message: '重新解析后未找到此项' }));
           let attempted = 0;
           for (const item of candidates) {
-            status.textContent = '下载 ' + (++attempted) + '/' + candidates.length;
-            try { await downloadWeiboFile(result, item, () => completeItem(submitted, item.index), message => showFailure({ index: item.index, message })); }
+            setDownloadState('busy', '正在获取第 ' + (++attempted) + '/' + candidates.length + ' 项');
+            try {
+              await downloadWeiboFile(result, item,
+                () => recordCompletion(submitted, item.index),
+                message => showFailure({ index: item.index, message }),
+                () => {
+                  submitted.untracked.add(item.index);
+                  if (submitted === batch && downloadStatus.get(key)?.state === 'sent') {
+                    setDownloadState('sent', '已交给浏览器，网页无法确认完成，请查看下载列表');
+                  }
+                });
+            }
             catch (error) { showFailure({ index: item.index, message: error.message }); }
           }
-          if (failures.size) status.textContent = '重试';
         } else {
-          submitDownloads(result, selection, showFailure, index => completeItem(submitted, index)).forEach(showFailure);
+          submitDownloads(result, selection, showFailure, index => recordCompletion(submitted, index)).forEach(showFailure);
         }
-        if (!failures.size) {
-          status.textContent = isWeibo ? '已交给浏览器' : '已请求';
-          downloadButton.title = '请在浏览器下载列表查看';
-          resetDownload = setTimeout(() => {
-            status.textContent = isWeibo ? '下载' : '';
-            downloadButton.title = '下载全部视频和图片';
-          }, 1800);
-        }
+        if (failures.size) setDownloadState('error', '点击重试失败项目。' + describeFailures([...failures.values()]));
+        else if (!completedPosts.has(key)) setDownloadState('sent', submitted.untracked.size ?
+          '已交给浏览器，网页无法确认完成，请查看下载列表' : '已交给浏览器，请在下载列表查看');
       } catch (error) {
-        status.textContent = '重试';
-        downloadButton.title = error.message;
+        setDownloadState('error', error.message);
       } finally {
         downloadButton.disabled = false;
       }
     });
 
-    const slot = isWeibo ? document.createElement('div') : null;
+    const slot = isWeibo || isInstagram ? document.createElement('div') : null;
     if (slot) {
-      slot.className = 'woo-box-item-flex x-mp4-weibo-slot';
+      slot.className = isWeibo ? 'woo-box-item-flex x-mp4-pair x-mp4-weibo-slot' : 'x-mp4-pair';
       slot.dataset.xMp4Action = '1';
       slot.append(copyWrapper, downloadWrapper);
       group.append(slot);

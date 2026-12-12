@@ -2,8 +2,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 
-function element() {
-  return {
+function element(tag = '') {
+  return { tag,
     dataset: {}, style: {}, children: [], events: {}, isConnected: true,
     classList: { add() {} }, setAttribute() {},
     append(...items) {
@@ -14,6 +14,11 @@ function element() {
       }
     },
     appendChild(item) { this.append(item); },
+    querySelector(selector) {
+      if (selector === 'svg path') return this.children.find(x => x.tag === 'svg')?.children.find(x => x.tag === 'path');
+      if (selector === '[data-x-mp4-download-complete]') return this.children.find(x => x.dataset.xMp4DownloadComplete);
+      return null;
+    },
     remove() {
       if (!this.parentElement) return;
       const siblings = this.parentElement.children;
@@ -52,7 +57,7 @@ const context = vm.createContext({
   },
   setTimeout(callback, delay) { timers.set(++timerId, {callback, delay}); return timerId; },
   clearTimeout(id) { timers.delete(id); },
-  document: { createElement: element, createElementNS: element, getElementById() { return null; }, head: element(), body: element() },
+  document: { createElement: element, createElementNS: (_, tag) => element(tag), getElementById() { return null; }, head: element(), body: element() },
   location: { origin: 'https://x.com' },
   GM_info: { downloadMode: 'browser' },
   GM_setClipboard(value) { clipboard = value; },
@@ -194,7 +199,9 @@ async function testButtons(result) {
   const click = { preventDefault() {}, stopPropagation() {} };
   await copy.events.click(click);
   assert.equal(clipboard, result.media.map(item => item.url).join('\r\n'));
-  assert.equal(copy.children[1].textContent, '已复制');
+  assert.equal(copy.children[1].textContent, '链接');
+  assert.equal(copy.dataset.xMp4State, 'success');
+  assert.match(copy.title, /已复制 4 条/);
   browserCompletions.length = 0;
   const completion = button.children.at(-1);
   assert.equal(completion.textContent, '');
@@ -246,7 +253,7 @@ async function testButtons(result) {
   addButtons(article);
   const redrawnMarker = bar.children[1].children[0].children.at(-1);
   const originalQuery = context.document.querySelectorAll;
-  context.document.querySelectorAll = () => [redrawnMarker];
+  context.document.querySelectorAll = () => [redrawnMarker.parentElement];
   browserCompletions[1]();
   assert.equal(redrawnMarker.textContent, '√');
   context.document.querySelectorAll = originalQuery;

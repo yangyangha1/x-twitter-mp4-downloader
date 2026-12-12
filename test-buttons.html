@@ -98,6 +98,26 @@ function step() { return new Promise(resolve => setTimeout(resolve, 0)); }
   detail.replaceWith(newDetail);
   await step();
   pair(newDetail, newDetailNative, 'Whole detail card replaced');
+  const stable = [...newDetailNative.querySelectorAll('.x-mp4-button')];
+  function geometry() {
+    return stable.map(b => {
+      const r = b.getBoundingClientRect();
+      return [r.x, r.y, r.width, r.height].join(',');
+    }).join('|');
+  }
+  for (const width of ['100%', '260px', '28em']) {
+    feed.style.width = width;
+    const idle = geometry();
+    for (const state of ['busy', 'sent', 'success', 'partial', 'error', 'idle']) {
+      for (const b of stable) {
+        b.dataset.xMp4State = state;
+        b.title = 'Same button, variable-length message: ' + state.repeat(12);
+        const complete = b.querySelector('[data-x-mp4-download-complete]');
+        if (complete) complete.textContent = state === 'success' ? '√' : '';
+      }
+      assert(geometry() === idle, 'Action width or position changed at ' + width + ' / ' + state);
+    }
+  }
   document.body.dataset.testResult = 'PASS';
 })().catch(error => { document.body.dataset.testResult = 'FAIL: ' + error.message; });
 </script>
