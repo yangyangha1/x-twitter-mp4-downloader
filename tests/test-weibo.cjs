@@ -50,7 +50,7 @@ const context = vm.createContext({
   GM_download(request) { downloads.push(request); },
   GM_xmlhttpRequest() { assert.fail('Weibo should not use a third-party resolver'); }
 });
-const source = fs.readFileSync(__dirname + '/x-twitter-mp4-downloader.user.js', 'utf8');
+const source = fs.readFileSync(__dirname + '/../x-twitter-mp4-downloader.user.js', 'utf8');
 // Execute the unmodified startup and observer against Weibo's native error
 // panel. The old script navigated away even if the panel was hidden.
 {

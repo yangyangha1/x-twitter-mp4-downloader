@@ -37,7 +37,7 @@ const context = vm.createContext({
   GM_download(request) { downloads.push(request); },
   GM_xmlhttpRequest() { assert.fail('Instagram must not use a third-party resolver'); }
 });
-const source = fs.readFileSync(__dirname + '/x-twitter-mp4-downloader.user.js','utf8');
+const source = fs.readFileSync(__dirname + '/../x-twitter-mp4-downloader.user.js','utf8');
 vm.runInContext(source.replace('  const initial = new Set();',
   '  globalThis.api = { instagramPermalink, instagramId, instagramFile, normalizeInstagramPost, fetchInstagramMedia, resolveMedia, submitDownloads }; return;'),context);
 const { instagramPermalink, instagramId, instagramFile, normalizeInstagramPost, fetchInstagramMedia, resolveMedia, submitDownloads } = context.api;

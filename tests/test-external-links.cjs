@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
-const source = fs.readFileSync(__dirname + '/x-twitter-mp4-downloader.user.js', 'utf8');
+const source = fs.readFileSync(__dirname + '/../x-twitter-mp4-downloader.user.js', 'utf8');
 const a = 'https://f.video.weibocdn.com/sample.mp4?signature=keep&expire=123';
 const alternate = 'https://f.video.weibocdn.com/alt.mp4?signature=keep2';
 const b = 'https://wx1.sinaimg.cn/large/photo.jpg';

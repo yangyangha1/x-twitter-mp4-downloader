@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { requestedFilename } = require('./chrome-filename-helper/background.js');
+const { requestedFilename } = require('../chrome-filename-helper/background.js');
 const video = 'https://video.twimg.com/id/server.mp4?tag=1';
 const photo = 'https://pbs.twimg.com/media/a?format=jpg&name=orig';
 const path = '测试用户@author-中文正文-1.mp4';

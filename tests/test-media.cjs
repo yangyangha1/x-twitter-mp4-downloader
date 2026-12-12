@@ -81,7 +81,7 @@ const context = vm.createContext({
     request.onload({ status: payload.code || 200, responseText: JSON.stringify(payload) });
   }
 });
-const source = fs.readFileSync(__dirname + '/x-twitter-mp4-downloader.user.js', 'utf8');
+const source = fs.readFileSync(__dirname + '/../x-twitter-mp4-downloader.user.js', 'utf8');
 vm.runInContext(source.replace('  const initial = new Set();',
   '  globalThis.api = { collectMedia, buildFilename, submitDownloads, addButtons, getPostReference, resolveMedia, fetchMedia }; return;'), context);
 const { collectMedia, buildFilename, submitDownloads, addButtons, getPostReference, resolveMedia, fetchMedia } = context.api;

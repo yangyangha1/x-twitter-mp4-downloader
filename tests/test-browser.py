@@ -3,8 +3,8 @@ from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
 
-ROOT = Path(__file__).resolve().parent
-SCRIPT = ROOT / "x-twitter-mp4-downloader.user.js"
+TESTS = Path(__file__).resolve().parent
+SCRIPT = TESTS.parent / "x-twitter-mp4-downloader.user.js"
 DOWNLOAD = "[data-x-mp4-download-key]"
 
 
@@ -159,7 +159,7 @@ if __name__ == "__main__":
         tab.set_default_timeout(5000)
         errors = []
         tab.on("pageerror", lambda error: errors.append(str(error)))
-        tab.goto((ROOT / "test-buttons.html").as_uri())
+        tab.goto((TESTS / "test-buttons.html").as_uri())
         tab.wait_for_function("document.body.dataset.testResult")
         result = tab.evaluate("document.body.dataset.testResult")
         assert result == "PASS", result

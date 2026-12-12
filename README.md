@@ -74,14 +74,14 @@ The helper only proposes a filename for tagged Tampermonkey downloads from the t
 
 ## Check
 
-Run the offline JavaScript tests with Node.js.
+The [tests](tests/) directory is only needed for development. Run the offline JavaScript tests from the repository root with Node.js.
 
 ```sh
-node test-media.cjs
-node test-weibo.cjs
-node test-instagram.cjs
-node test-external-links.cjs
-node test-filename-helper.cjs
+node tests/test-media.cjs
+node tests/test-weibo.cjs
+node tests/test-instagram.cjs
+node tests/test-external-links.cjs
+node tests/test-filename-helper.cjs
 ```
 
-Open `test-buttons.html` in Chrome for the X layout tests. To run all browser fixtures, use `python test-browser.py` in an environment with Python Playwright and Chrome. It uses isolated local fixtures, intercepts requests and simulates Tampermonkey callbacks. It checks Instagram link selection and retries, Weibo viewer changes, missing photos, timeouts, fallback, cancellation and Chrome's suggested filename for a synthetic Weibo file. Actual X filenames still depend on the installed extensions and Chrome settings.
+Open `tests/test-buttons.html` in Chrome for the X layout tests. To run all browser fixtures, use `python tests/test-browser.py` in an environment with Python Playwright and Chrome. It uses isolated local fixtures, intercepts requests and simulates Tampermonkey callbacks. It checks Instagram link selection and retries, Weibo viewer changes, missing photos, timeouts, fallback, cancellation and Chrome's suggested filename for a synthetic Weibo file. Actual X filenames still depend on the installed extensions and Chrome settings.
