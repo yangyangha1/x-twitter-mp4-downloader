@@ -1,6 +1,6 @@
 # X/Twitter MP4 Downloader
 
-Tampermonkey userscript for X/Twitter, Weibo and Instagram posts with videos or images. It adds a copy-link button and a download button to each post's action bar. Current version: **1.10.5**.
+Tampermonkey userscript for X/Twitter, Weibo and Instagram posts with videos or images. It adds a copy-link button and a download button to each post's action bar. Current version: **1.10.6**.
 
 ## Features
 
@@ -10,7 +10,7 @@ Tampermonkey userscript for X/Twitter, Weibo and Instagram posts with videos or 
 - Downloads the supported direct videos and images in a post. X uses the highest available MP4; Weibo prefers the site-provided playback ordering and original images.
 - On X and Instagram, submits media URLs and filenames to Chrome through Tampermonkey in Browser API download mode. Chrome alone transfers the files and reports progress or completion. The script reports lookup and download configuration errors; it does not buffer, cancel, or retry a Chrome-managed transfer. After Chrome reports all media in a batch complete, the download icon changes to a check mark until the page is refreshed.
 - Supports `x.com`, `twitter.com`, `weibo.com`, `www.weibo.com`, `instagram.com`, and `www.instagram.com` on desktop. The buttons follow dynamically loaded posts.
-- Keeps one button pair per rendered post, including when X nests two post wrappers, and restores the pair after an action-bar redraw. If a post is identifiable but the bar is missing, the buttons appear below the post until the bar returns.
+- Keeps one button pair per rendered post, including when X nests two post wrappers, and restores the pair after an action-bar redraw. If a post is identifiable but the bar is missing, the buttons can appear below the post until the bar returns, except inside Weibo overlays.
 
 ## Install
 
@@ -24,7 +24,7 @@ The script includes explicit `@updateURL` and `@downloadURL` links to the GitHub
 ## Copy and download controls
 
 - X and Instagram copy media URLs in their original order, one per line. Instagram refreshes its source metadata, preserves signed query parameters, and checks for blocked responses. The source may expire.
-- Weibo copies the canonical URL of the selected post (not an expiring CDN URL). No network request is needed for this copy action. If Weibo's numeric-link overlay fails with its native error, the script opens the corresponding original detail page.
+- Weibo copies the canonical URL of the selected post (not an expiring CDN URL). No network request is needed for this copy action. A Weibo overlay only gets buttons when the post and its own action bar can be identified. The script does not redirect or replace Weibo's native overlay or expand behavior. A broken native overlay is left as-is.
 - The control keeps the same size in every state: progress, handoff, completion, or retry. Hover or focus to see more detail. The green check resets on refresh. For X and Instagram, it means Chrome confirmed completion of every item. For Weibo, it means every file was handed to Chrome; use the browser's Downloads list to check the actual result.
 
 ## Weibo

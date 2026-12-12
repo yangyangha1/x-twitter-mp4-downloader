@@ -51,9 +51,38 @@ const context = vm.createContext({
   GM_xmlhttpRequest() { assert.fail('Weibo should not use a third-party resolver'); }
 });
 const source = fs.readFileSync(__dirname + '/x-twitter-mp4-downloader.user.js', 'utf8');
+// Execute the unmodified startup and observer against Weibo's native error
+// panel. The old script navigated away even if the panel was hidden.
+{
+  const href = 'https://weibo.com/?layerid=5374563152040409';
+  const body = {};
+  const errorPanel = { textContent: '抱歉，该昵称目前不存在哦', querySelector: () => null };
+  let errorPanels = [errorPanel];
+  let observe;
+  const pageLocation = { hostname: 'weibo.com', origin: 'https://weibo.com', href,
+    replace: () => assert.fail('Weibo navigation must remain native'),
+    assign: () => assert.fail('Weibo navigation must remain native') };
+  Object.freeze(pageLocation);
+  vm.runInNewContext(source, {
+    TextEncoder, TextDecoder, URL,
+    location: pageLocation,
+    document: {
+      body, head: { appendChild() {} }, getElementById: () => null, createElement: () => ({}),
+      querySelectorAll: selector => selector.includes('_layer_') ? errorPanels : []
+    },
+    MutationObserver: class { constructor(callback) { observe = callback; } observe() {} }
+  });
+  assert.equal(typeof observe, 'function');
+  errorPanels = [];
+  observe([{ target: body, addedNodes: [] }]);
+  errorPanels = [errorPanel];
+  observe([{ target: body, addedNodes: [] }]);
+  assert.equal(pageLocation.href, href);
+}
+
 vm.runInContext(source.replace('  const initial = new Set();',
-  '  globalThis.api = { getWeiboReference, getWeiboPermalink, getBrokenWeiboLayerTarget, getWeiboActionBar, collectWeiboMedia, fetchWeiboMedia, resolveMedia, submitDownloads, getWeiboBlob }; return;'), context);
-const { getWeiboReference, getWeiboPermalink, getBrokenWeiboLayerTarget, getWeiboActionBar, collectWeiboMedia, fetchWeiboMedia, resolveMedia, submitDownloads, getWeiboBlob } = context.api;
+  '  globalThis.api = { getWeiboReference, getWeiboPermalink, getWeiboLayerId, getWeiboActionBar, collectWeiboMedia, fetchWeiboMedia, resolveMedia, submitDownloads, getWeiboBlob }; return;'), context);
+const { getWeiboReference, getWeiboPermalink, getWeiboLayerId, getWeiboActionBar, collectWeiboMedia, fetchWeiboMedia, resolveMedia, submitDownloads, getWeiboBlob } = context.api;
 const names = r => Array.from(r.media, x => [x.url, x.extension, x.index]);
 
 (async () => {
@@ -82,24 +111,16 @@ const names = r => Array.from(r.media, x => [x.url, x.extension, x.index]);
   assert.equal(getWeiboPermalink(getWeiboReference(article)), 'https://weibo.com/detail/AbC123xy');
   assert.equal(getWeiboPermalink({ site: 'weibo', id: 'unsafe/id', handle: '1234567890' }), null);
   assert.equal(getWeiboPermalink({ site: 'instagram', id, handle: '1234567890' }), null);
-  const brokenUrl = 'https://weibo.com/?layerid=5374563152040409';
-  const errorLayer = { textContent: '  抱歉，该昵称目前不存在哦(*^__^*)  ', querySelector: () => null };
-  const overlay = { querySelectorAll: () => [errorLayer] };
-  assert.equal(getBrokenWeiboLayerTarget(brokenUrl, overlay), 'https://weibo.com/detail/5374563152040409');
+  const layerUrl = 'https://weibo.com/?layerid=5374563152040409';
   const guestUrl = 'https://weibo.com/newlogin?openLoginLayer=0&url=';
-  assert.equal(getBrokenWeiboLayerTarget(guestUrl + encodeURIComponent(brokenUrl), overlay), 'https://weibo.com/detail/5374563152040409');
-  assert.equal(getBrokenWeiboLayerTarget(guestUrl.replace('=0&', '=1&') + encodeURIComponent(brokenUrl), overlay), null);
-  assert.equal(getBrokenWeiboLayerTarget(guestUrl + 'https://example.invalid/?layerid=5374563152040409', overlay), null);
-  assert.equal(getBrokenWeiboLayerTarget(brokenUrl + '&layerid=5374563152040410', overlay), null);
-  assert.equal(getBrokenWeiboLayerTarget('https://weibo.com/?layerid=notapost', overlay), null);
-  assert.equal(getBrokenWeiboLayerTarget('https://weibo.com/detail/5374563152040409?layerid=5374563152040409', overlay), null);
-  assert.equal(getBrokenWeiboLayerTarget(brokenUrl, { querySelectorAll: () => [] }), null);
-  errorLayer.querySelector = () => article;
-  assert.equal(getBrokenWeiboLayerTarget(brokenUrl, overlay), null);
-  errorLayer.querySelector = () => null;
-  errorLayer.textContent = '登录后查看更多';
-  assert.equal(getBrokenWeiboLayerTarget(brokenUrl, overlay), null);
-  context.location.href = brokenUrl;
+  assert.equal(getWeiboLayerId(layerUrl), '5374563152040409');
+  assert.equal(getWeiboLayerId(guestUrl + encodeURIComponent(layerUrl)), '5374563152040409');
+  assert.equal(getWeiboLayerId(guestUrl.replace('=0&', '=1&') + encodeURIComponent(layerUrl)), null);
+  assert.equal(getWeiboLayerId(guestUrl + 'https://example.invalid/?layerid=5374563152040409'), null);
+  assert.equal(getWeiboLayerId(layerUrl + '&layerid=5374563152040410'), null);
+  assert.equal(getWeiboLayerId('https://weibo.com/?layerid=notapost'), null);
+  assert.equal(getWeiboLayerId('https://weibo.com/detail/5374563152040409?layerid=5374563152040409'), null);
+  context.location.href = layerUrl;
   const validPanel = { querySelectorAll: () => [modalOnly] };
   const modalOnly = { querySelectorAll: () => [], closest: selector => selector.includes('_layer_') ? validPanel : null };
   const unrelated = { querySelectorAll: () => [], closest: () => null };

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         X/Twitter MP4 direct links + download
 // @namespace    local.codex
-// @version      1.10.5
+// @version      1.10.6
 // @updateURL    https://raw.githubusercontent.com/yangyangha1/x-twitter-mp4-downloader/main/x-twitter-mp4-downloader.user.js
 // @downloadURL  https://raw.githubusercontent.com/yangyangha1/x-twitter-mp4-downloader/main/x-twitter-mp4-downloader.user.js
 // @description  Copy media links or download images and videos from X/Twitter, Weibo and Instagram posts.
@@ -425,6 +425,8 @@
 
   // Weibo's own post response supplies the same original image and playback data
   // used by its web UI. Resolve only the clicked post; do not fetch feed pages.
+  const weiboLayerSelector = '[class*="_layer_"], [role="dialog"]';
+
   function getWeiboReference(article) {
     const candidates = new Map();
     for (const link of article.querySelectorAll('header a[href]')) {
@@ -442,11 +444,11 @@
     if (!candidates.size && article.closest) {
       // Some valid single-post overlays omit the date/permalink. Use the
       // requested ID only inside that single visible overlay article.
-      const panel = article.closest('[class*="_layer_"], [role="dialog"]');
+      const panel = article.closest(weiboLayerSelector);
       const layerId = panel && getWeiboLayerId(location.href);
       if (layerId) {
         const posts = [...panel.querySelectorAll('article')].filter(post =>
-          !post.closest(quoteSelector) && post.closest('[class*="_layer_"], [role="dialog"]') === panel);
+          !post.closest(quoteSelector) && post.closest(weiboLayerSelector) === panel);
         if (posts.length === 1 && posts[0] === article) return { site: 'weibo', id: layerId, handle: '' };
       }
     }
@@ -469,8 +471,8 @@
     let url;
     try { url = new URL(href); } catch { return null; }
     if (url.protocol !== 'https:' || !/^(?:www\.)?weibo\.com$/i.test(url.hostname)) return null;
-    // Weibo can render the same failed guest overlay under /newlogin with its
-    // sign-in panel closed. Unwrap only that native same-origin continuation.
+    // A native guest overlay can be wrapped in a same-origin continuation.
+    // Read its post ID only; never follow the continuation ourselves.
     if (url.pathname === '/newlogin' && url.searchParams.get('openLoginLayer') === '0') {
       const continuations = url.searchParams.getAll('url');
       if (continuations.length !== 1) return null;
@@ -482,28 +484,6 @@
     if (url.pathname !== '/') return null;
     const ids = url.searchParams.getAll('layerid');
     return ids.length === 1 && /^\d{15,20}$/.test(ids[0]) ? ids[0] : null;
-  }
-
-  function getBrokenWeiboLayerTarget(href, doc = document) {
-    const id = getWeiboLayerId(href);
-    if (!id) return null;
-    const failed = [...doc.querySelectorAll('[class*="_layer_"]')].some(layer =>
-      !layer.querySelector('article') && /^抱歉[，,]\s*该昵称目前不存在哦/.test(layer.textContent.trim()));
-    if (!failed) return null;
-    // A public post may still have a working native detail route despite the
-    // site's user-name error in the old overlay. Never bind it to a feed card.
-    return getWeiboPermalink({ site: 'weibo', id });
-  }
-
-  let recoveringWeiboLayer = false;
-  function recoverWeiboLayer() {
-    if (recoveringWeiboLayer) return true;
-    const target = getBrokenWeiboLayerTarget(location.href);
-    if (!target) return false;
-    recoveringWeiboLayer = true;
-    // Replace this broken history entry so Back cannot reopen a redirect loop.
-    location.replace(target);
-    return true;
   }
 
   function getWeiboActionBar(article) {
@@ -1414,7 +1394,15 @@
       if (!current || (fact.owner && !current.owner)) nativeBars.set(owner, fact);
     }
     for (const owner of owners) {
-      addButtons(owner.article, owner.ref, nativeBars.get(owner)?.bar || null);
+      const bar = nativeBars.get(owner)?.bar || null;
+      // In a Weibo overlay only augment its own native post footer. If the
+      // site has no usable bar/content, leave the overlay untouched.
+      const layer = weiboPage && owner.article.closest(weiboLayerSelector);
+      if (layer && (!bar || bar.closest(weiboLayerSelector) !== layer)) {
+        addButtons(owner.article, null, null);
+      } else {
+        addButtons(owner.article, owner.ref, bar);
+      }
     }
   }
 
@@ -1424,12 +1412,10 @@
   }
 
   const initial = new Set();
-  if (weiboPage && recoverWeiboLayer()) return;
   if (instagramPage) markInstagramDetail();
   scansUnder(document, initial);
   initial.forEach(reconcileTree);
   new MutationObserver(records => {
-    if (weiboPage && recoverWeiboLayer()) return;
     const changed = new Set();
     if (instagramPage && (instagramPermalink(location.href) || document.querySelector('main[data-x-mp4-ig-single]'))) {
       const detail = markInstagramDetail();
