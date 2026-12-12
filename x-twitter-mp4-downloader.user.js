@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         X/Twitter MP4 direct links + download
 // @namespace    local.codex
-// @version      1.10.6
+// @version      1.10.7
 // @updateURL    https://raw.githubusercontent.com/yangyangha1/x-twitter-mp4-downloader/main/x-twitter-mp4-downloader.user.js
 // @downloadURL  https://raw.githubusercontent.com/yangyangha1/x-twitter-mp4-downloader/main/x-twitter-mp4-downloader.user.js
 // @description  Copy media links or download images and videos from X/Twitter, Weibo and Instagram posts.
@@ -426,6 +426,25 @@
   // Weibo's own post response supplies the same original image and playback data
   // used by its web UI. Resolve only the clicked post; do not fetch feed pages.
   const weiboLayerSelector = '[class*="_layer_"], [role="dialog"]';
+
+  const weiboViewerPlayer = '.viewerVideoContainer';
+  const weiboViewerFooter = 'footer[class*="_isInViewer_"]';
+
+  function getWeiboVideoViewer(node) {
+    // The player and post footer live in sibling panes in Weibo's video viewer.
+    // Require the native close control on their shared shell, not the feed.
+    for (let shell = node.parentElement, depth = 0; shell && depth < 6; shell = shell.parentElement, depth++) {
+      if (![...shell.children].some(child => child.getAttribute('title') === '关闭弹层')) continue;
+      const players = shell.querySelectorAll(weiboViewerPlayer);
+      const footers = shell.querySelectorAll(weiboViewerFooter);
+      if (players.length !== 1 || footers.length !== 1) return null;
+      const article = footers[0].closest('article');
+      if (!article || !shell.contains(article) || article.contains(players[0])) return null;
+      if (article !== node && players[0] !== node) return null;
+      return { shell, article, player: players[0] };
+    }
+    return null;
+  }
 
   function getWeiboReference(article) {
     const candidates = new Map();
@@ -1338,11 +1357,12 @@
     const facts = [root, ...root.querySelectorAll(postSelector)]
       .map(article => {
         const quoted = article.closest(quoteSelector);
+        const viewer = weiboPage && article.querySelector(weiboViewerFooter) && getWeiboVideoViewer(article);
         const ref = quoted ? null : weiboPage ?
-          (hasWeiboMedia(article) ? getWeiboReference(article) : null) :
+          (viewer || hasWeiboMedia(article) ? getWeiboReference(article) : null) :
           instagramPage ? getInstagramReference(article) : getPostReference(article);
         return {
-          article, ref,
+          article, ref, viewer,
           bar: quoted ? null : weiboPage ? getWeiboActionBar(article) :
             instagramPage ? getInstagramActionBar(article) : findActionBar(article)
         };
@@ -1398,7 +1418,8 @@
       // In a Weibo overlay only augment its own native post footer. If the
       // site has no usable bar/content, leave the overlay untouched.
       const layer = weiboPage && owner.article.closest(weiboLayerSelector);
-      if (layer && (!bar || bar.closest(weiboLayerSelector) !== layer)) {
+      if ((layer || owner.viewer) && (!bar ||
+        (owner.viewer ? !owner.article.contains(bar) : bar.closest(weiboLayerSelector) !== layer))) {
         addButtons(owner.article, null, null);
       } else {
         addButtons(owner.article, owner.ref, bar);
@@ -1435,6 +1456,15 @@
       for (const node of record.addedNodes) {
         if (node.nodeType !== Node.ELEMENT_NODE || node.hasAttribute('data-x-mp4-action')) continue;
         scansUnder(node, changed);
+        if (weiboPage) {
+          // The player can mount after the post pane. Reconcile its matching
+          // article once both pieces of the same viewer shell are present.
+          const players = node.matches(weiboViewerPlayer) ? [node] : node.querySelectorAll(weiboViewerPlayer);
+          for (const player of players) {
+            const viewer = getWeiboVideoViewer(player);
+            if (viewer) changed.add(treeRoot(viewer.article));
+          }
+        }
       }
     }
     for (const root of changed) {

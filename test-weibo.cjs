@@ -81,8 +81,8 @@ const source = fs.readFileSync(__dirname + '/x-twitter-mp4-downloader.user.js', 
 }
 
 vm.runInContext(source.replace('  const initial = new Set();',
-  '  globalThis.api = { getWeiboReference, getWeiboPermalink, getWeiboLayerId, getWeiboActionBar, collectWeiboMedia, fetchWeiboMedia, resolveMedia, submitDownloads, getWeiboBlob }; return;'), context);
-const { getWeiboReference, getWeiboPermalink, getWeiboLayerId, getWeiboActionBar, collectWeiboMedia, fetchWeiboMedia, resolveMedia, submitDownloads, getWeiboBlob } = context.api;
+  '  globalThis.api = { getWeiboReference, getWeiboPermalink, getWeiboLayerId, getWeiboVideoViewer, getWeiboActionBar, collectWeiboMedia, fetchWeiboMedia, resolveMedia, submitDownloads, getWeiboBlob }; return;'), context);
+const { getWeiboReference, getWeiboPermalink, getWeiboLayerId, getWeiboVideoViewer, getWeiboActionBar, collectWeiboMedia, fetchWeiboMedia, resolveMedia, submitDownloads, getWeiboBlob } = context.api;
 const names = r => Array.from(r.media, x => [x.url, x.extension, x.index]);
 
 (async () => {
@@ -129,6 +129,23 @@ const names = r => Array.from(r.media, x => [x.url, x.extension, x.index]);
   validPanel.querySelectorAll = () => [modalOnly, modalOnly];
   assert.equal(getWeiboReference(modalOnly), null);
   context.location.href = undefined;
+
+  // The live video viewer puts its player beside the post, not in it.
+  const viewerPost = { contains: () => false };
+  const viewerPlayer = {};
+  const viewerFooter = { closest: selector => selector === 'article' ? viewerPost : null };
+  const viewerShell = {
+    children: [{ getAttribute: name => name === 'title' ? '关闭弹层' : null }],
+    querySelectorAll: selector => selector === '.viewerVideoContainer' ? [viewerPlayer] : [viewerFooter],
+    contains: node => node === viewerPost || node === viewerPlayer
+  };
+  viewerPost.parentElement = { children: [], parentElement: viewerShell };
+  viewerPlayer.parentElement = { children: [], parentElement: viewerShell };
+  assert.equal(getWeiboVideoViewer(viewerPost).player, viewerPlayer);
+  assert.equal(getWeiboVideoViewer(viewerPlayer).article, viewerPost);
+  assert.equal(getWeiboVideoViewer({ parentElement: viewerShell }), null);
+  viewerShell.children = [];
+  assert.equal(getWeiboVideoViewer(viewerPost), null);
 
   // The right-side share lane and the left engagement cluster sit in one
   // outer layout; the userscript belongs inside the actual engagement row.
