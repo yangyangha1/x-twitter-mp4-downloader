@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         X/Twitter MP4 direct links + download
 // @namespace    local.codex
-// @version      1.10.4
+// @version      1.10.5
 // @updateURL    https://raw.githubusercontent.com/yangyangha1/x-twitter-mp4-downloader/main/x-twitter-mp4-downloader.user.js
 // @downloadURL  https://raw.githubusercontent.com/yangyangha1/x-twitter-mp4-downloader/main/x-twitter-mp4-downloader.user.js
 // @description  Copy media links or download images and videos from X/Twitter, Weibo and Instagram posts.
@@ -1076,31 +1076,11 @@
     }
   }
 
-  function submitWeiboBlob(result, item, blob, onComplete, onError, onUntracked) {
-    // The blob contains bytes already retrieved in Weibo's page context.
-    // Never submit the CDN URL again or guess completion from the fetch.
-    function fallback() { saveWeiboAnchor(result, item, blob); onUntracked(); }
-    if (typeof GM_download !== 'function' || GM_info.downloadMode !== 'browser') return fallback();
-    try {
-      GM_download({
-        url: blob, name: fileNameFor(result, item), mode: 'browser', saveAs: false, conflictAction: 'uniquify',
-        onload(info) { if (info?.mode === 'native') onUntracked(); else onComplete(); },
-        onerror({ error } = {}) {
-          if (['unknown', 'unknown error', 'not_supported', 'not_enabled', 'not_permitted', 'not_whitelisted'].includes(error)) {
-            // No browser download ID was allocated, so a named anchor does not duplicate it.
-            try { fallback(); } catch (e) { onError(e.message); }
-          } else onError('浏览器下载未完成，请在下载列表确认');
-        }
-      });
-      return true;
-    } catch {
-      return fallback();
-    }
-  }
-
-  async function downloadWeiboFile(result, item, onComplete, onError, onUntracked) {
+  async function downloadWeiboFile(result, item) {
+    // Weibo's CDN requires the page context. The named anchor is the handoff
+    // to Chrome, not a claim that Chrome finished writing the file.
     const blob = await getWeiboBlob(item);
-    return submitWeiboBlob(result, item, blob, onComplete, onError, onUntracked);
+    saveWeiboAnchor(result, item, blob);
   }
 
   function submitDownloads(result, retry, onUnavailable, onComplete = () => {}) {
@@ -1290,7 +1270,8 @@
       submitted.done.add(index);
       if (submitted.count > 0 && submitted.done.size === submitted.count) {
         completedPosts.add(key);
-        setDownloadState('success', '浏览器已确认全部 ' + submitted.count + ' 项下载完成');
+        setDownloadState('success', isWeibo ? '全部 ' + submitted.count + ' 项已交给浏览器，请在下载列表查看' :
+          '浏览器已确认全部 ' + submitted.count + ' 项下载完成');
       }
     }
     downloadButton.addEventListener('click', async event => {
@@ -1317,7 +1298,7 @@
         const selection = retry;
         retry = null;
         if (!selection || !batch) {
-          batch = { count: result.total, done: new Set(), untracked: new Set() };
+          batch = { count: result.total, done: new Set() };
           completedPosts.delete(key);
         }
         const submitted = batch;
@@ -1332,15 +1313,8 @@
           for (const item of candidates) {
             setDownloadState('busy', '正在获取第 ' + (++attempted) + '/' + candidates.length + ' 项');
             try {
-              await downloadWeiboFile(result, item,
-                () => recordCompletion(submitted, item.index),
-                message => showFailure({ index: item.index, message }),
-                () => {
-                  submitted.untracked.add(item.index);
-                  if (submitted === batch && downloadStatus.get(key)?.state === 'sent') {
-                    setDownloadState('sent', '已交给浏览器，网页无法确认完成，请查看下载列表');
-                  }
-                });
+              await downloadWeiboFile(result, item);
+              recordCompletion(submitted, item.index);
             }
             catch (error) { showFailure({ index: item.index, message: error.message }); }
           }
@@ -1348,8 +1322,7 @@
           submitDownloads(result, selection, showFailure, index => recordCompletion(submitted, index)).forEach(showFailure);
         }
         if (failures.size) setDownloadState('error', '点击重试失败项目。' + describeFailures([...failures.values()]));
-        else if (!completedPosts.has(key)) setDownloadState('sent', submitted.untracked.size ?
-          '已交给浏览器，网页无法确认完成，请查看下载列表' : '已交给浏览器，请在下载列表查看');
+        else if (!completedPosts.has(key)) setDownloadState('sent', '已交给浏览器，请在下载列表查看');
       } catch (error) {
         setDownloadState('error', error.message);
       } finally {
