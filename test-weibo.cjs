@@ -99,6 +99,16 @@ const names = r => Array.from(r.media, x => [x.url, x.extension, x.index]);
   errorLayer.querySelector = () => null;
   errorLayer.textContent = '登录后查看更多';
   assert.equal(getBrokenWeiboLayerTarget(brokenUrl, overlay), null);
+  context.location.href = brokenUrl;
+  const validPanel = { querySelectorAll: () => [modalOnly] };
+  const modalOnly = { querySelectorAll: () => [], closest: selector => selector.includes('_layer_') ? validPanel : null };
+  const unrelated = { querySelectorAll: () => [], closest: () => null };
+  assert.equal(getWeiboPermalink(getWeiboReference(modalOnly)), 'https://weibo.com/detail/5374563152040409');
+  assert.equal(getWeiboReference(unrelated), null);
+  validPanel.querySelectorAll = () => [modalOnly, modalOnly];
+  assert.equal(getWeiboReference(modalOnly), null);
+  context.location.href = undefined;
+
   // The right-side share lane and the left engagement cluster sit in one
   // outer layout; the userscript belongs inside the actual engagement row.
   const flex = native => ({ matches: () => true, querySelector: () => native });

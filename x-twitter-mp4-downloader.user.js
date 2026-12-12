@@ -140,7 +140,7 @@
 
     .x-mp4-button[data-x-mp4-site="instagram"] {
       --x-mp4-icon: 1.45em;
-      color: var(--ig-primary-text, currentColor);
+      color: inherit;
       background: transparent;
       min-block-size: 2em;
       font-size: 1rem;
@@ -439,6 +439,17 @@
       if (uid !== 'detail') handles.add(uid);
       candidates.set(id, handles);
     }
+    if (!candidates.size && article.closest) {
+      // Some valid single-post overlays omit the date/permalink. Use the
+      // requested ID only inside that single visible overlay article.
+      const panel = article.closest('[class*="_layer_"], [role="dialog"]');
+      const layerId = panel && getWeiboLayerId(location.href);
+      if (layerId) {
+        const posts = [...panel.querySelectorAll('article')].filter(post =>
+          !post.closest(quoteSelector) && post.closest('[class*="_layer_"], [role="dialog"]') === panel);
+        if (posts.length === 1 && posts[0] === article) return { site: 'weibo', id: layerId, handle: '' };
+      }
+    }
     if (candidates.size !== 1) return null;
     const [[id, handles]] = candidates;
     // Prefer the account-specific permalink, regardless of link order. In case
@@ -454,7 +465,7 @@
     return 'https://weibo.com/' + owner + '/' + ref.id;
   }
 
-  function getBrokenWeiboLayerTarget(href, doc = document) {
+  function getWeiboLayerId(href) {
     let url;
     try { url = new URL(href); } catch { return null; }
     if (url.protocol !== 'https:' || !/^(?:www\.)?weibo\.com$/i.test(url.hostname)) return null;
@@ -470,13 +481,18 @@
     }
     if (url.pathname !== '/') return null;
     const ids = url.searchParams.getAll('layerid');
-    if (ids.length !== 1 || !/^\d{15,20}$/.test(ids[0])) return null;
+    return ids.length === 1 && /^\d{15,20}$/.test(ids[0]) ? ids[0] : null;
+  }
+
+  function getBrokenWeiboLayerTarget(href, doc = document) {
+    const id = getWeiboLayerId(href);
+    if (!id) return null;
     const failed = [...doc.querySelectorAll('[class*="_layer_"]')].some(layer =>
       !layer.querySelector('article') && /^抱歉[，,]\s*该昵称目前不存在哦/.test(layer.textContent.trim()));
     if (!failed) return null;
     // A public post may still have a working native detail route despite the
     // site's user-name error in the old overlay. Never bind it to a feed card.
-    return getWeiboPermalink({ site: 'weibo', id: ids[0] });
+    return getWeiboPermalink({ site: 'weibo', id });
   }
 
   let recoveringWeiboLayer = false;
@@ -1068,7 +1084,7 @@
     try {
       GM_download({
         url: blob, name: fileNameFor(result, item), mode: 'browser', saveAs: false, conflictAction: 'uniquify',
-        onload: onComplete,
+        onload(info) { if (info?.mode === 'native') onUntracked(); else onComplete(); },
         onerror({ error } = {}) {
           if (['unknown', 'unknown error', 'not_supported', 'not_enabled', 'not_permitted', 'not_whitelisted'].includes(error)) {
             // No browser download ID was allocated, so a named anchor does not duplicate it.
