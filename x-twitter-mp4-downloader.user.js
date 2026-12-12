@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         X/Twitter MP4 direct links + download
 // @namespace    local.codex
-// @version      1.10.3
+// @version      1.10.4
 // @updateURL    https://raw.githubusercontent.com/yangyangha1/x-twitter-mp4-downloader/main/x-twitter-mp4-downloader.user.js
 // @downloadURL  https://raw.githubusercontent.com/yangyangha1/x-twitter-mp4-downloader/main/x-twitter-mp4-downloader.user.js
 // @description  Copy media links or download images and videos from X/Twitter, Weibo and Instagram posts.
@@ -965,11 +965,7 @@
     return blob;
   }
 
-  async function downloadWeiboFile(result, item) {
-    // This is deliberately Weibo-only: collect the response in the page's browser
-    // context (the same transfer approach as the reference extension), then save
-    // the Blob with a named anchor. Do not register a second download by CDN URL.
-    const blob = await getWeiboBlob(item);
+  function saveWeiboAnchor(result, item, blob) {
     const objectUrl = URL.createObjectURL(blob);
     const anchor = document.createElement('a');
     anchor.href = objectUrl;
@@ -980,6 +976,32 @@
       anchor.remove();
       setTimeout(() => URL.revokeObjectURL(objectUrl), 15000);
     }
+  }
+
+  function submitWeiboBlob(result, item, blob, onComplete, onError) {
+    // The blob contains bytes already retrieved in Weibo's page context.
+    // Never submit the CDN URL again or guess completion from the fetch.
+    function fallback() { saveWeiboAnchor(result, item, blob); return false; }
+    if (typeof GM_download !== 'function' || GM_info.downloadMode !== 'browser') return fallback();
+    try {
+      GM_download({
+        url: blob, name: fileNameFor(result, item), mode: 'browser', saveAs: false, conflictAction: 'uniquify',
+        onload: onComplete,
+        onerror({ error, details } = {}) {
+          if (['not_supported', 'not_enabled', 'not_permitted', 'not_whitelisted'].includes(error)) {
+            try { fallback(); } catch (e) { onError(e.message); }
+          } else onError('下载错误：' + error + ' ' + JSON.stringify(details));
+        }
+      });
+      return true;
+    } catch {
+      return fallback();
+    }
+  }
+
+  async function downloadWeiboFile(result, item, onComplete, onError) {
+    const blob = await getWeiboBlob(item);
+    return submitWeiboBlob(result, item, blob, onComplete, onError);
   }
 
   function submitDownloads(result, retry, onUnavailable, onComplete = () => {}) {
@@ -1218,7 +1240,7 @@
           let attempted = 0;
           for (const item of candidates) {
             status.textContent = '下载 ' + (++attempted) + '/' + candidates.length;
-            try { await downloadWeiboFile(result, item); }
+            try { await downloadWeiboFile(result, item, () => completeItem(submitted, item.index), message => showFailure({ index: item.index, message })); }
             catch (error) { showFailure({ index: item.index, message: error.message }); }
           }
           if (failures.size) status.textContent = '重试';
